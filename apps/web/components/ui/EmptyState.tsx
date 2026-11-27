@@ -20,11 +20,20 @@ export function EmptyState({
   );
 }
 
-export function ErrorState({ message }: { message: string }) {
+export function ErrorState({
+  message,
+  title = "Something went wrong",
+  action,
+}: {
+  message: string;
+  title?: string;
+  action?: ReactNode;
+}) {
   return (
     <div className="flex flex-1 flex-col items-center justify-center gap-2 py-24 text-center">
-      <p className="text-sm font-medium text-red-600">Something went wrong</p>
+      <p className="text-sm font-medium text-red-600">{title}</p>
       <p className="max-w-sm text-sm text-zinc-500">{message}</p>
+      {action && <div className="mt-2">{action}</div>}
     </div>
   );
 }

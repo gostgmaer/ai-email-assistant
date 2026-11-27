@@ -17,7 +17,9 @@ All your email in one place, from every mailbox you've connected. The AI sorts i
 
 ## Reading and filtering mail
 
-**Folders:** the tabs at the top of the list are **Inbox**, **Sent**, **Drafts**, **Archive**, **Spam**, **Trash** and **Snoozed**. Click one to switch.
+**Folders:** the tabs at the top of the list are **Inbox**, **Sent**, **Drafts**, **Archive**, **Spam**, **Trash** and **Snoozed**. Click one to switch. When you open an email, the tab you were on stays selected, and so do your search and group.
+
+**Archive** shows email that's out of your Inbox: archived email, and email filed under your own labels (Gmail) or folders (Outlook), such as "Receipts" or "Projects".
 
 **Priority:** the **Any priority** dropdown shows only **Urgent**, **High**, **Medium** or **Low** emails, as judged by the AI.
 
@@ -43,7 +45,7 @@ All your email in one place, from every mailbox you've connected. The AI sorts i
 | **All** | Everything in the Inbox |
 | **Needs reply** | Someone is waiting on an answer from you |
 | **FYI** | Worth reading, but no answer expected: mail you were only copied on, a "thanks", or a conversation where you sent the last message |
-| **Notifications** | Automatic mail such as receipts and account alerts |
+| **Notifications** | Automatic mail such as receipts, sign-in codes and alerts, including alerts sent through a mailing list, such as GitHub security advisories |
 | **Newsletters** | Mailing lists and marketing, only if [Keep newsletters](/help/07-settings-accounts#keep-newsletters) is on |
 
 **What happens:** an email moves between groups as new messages arrive. Sorting only happens in the app. It never moves anything in your real mailbox.

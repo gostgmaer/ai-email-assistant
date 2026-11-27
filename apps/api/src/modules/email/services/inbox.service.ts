@@ -111,8 +111,14 @@ export class InboxService {
       // snoozing doesn't move a thread, so a snoozed Sent or custom-folder
       // thread would otherwise be unreachable. Local drafts are never
       // snoozed conversations.
+      // Archive also lists mail filed under the user's own labels/folders
+      // (CUSTOM): it's out of the inbox, like archived mail, and no other
+      // tab shows it — a Gmail thread labelled "Receipts" and archived
+      // would otherwise be unreachable in the app.
       folder: query.folderType
-        ? { type: query.folderType }
+        ? query.folderType === 'ARCHIVE'
+          ? { type: { in: ['ARCHIVE', 'CUSTOM'] } }
+          : { type: query.folderType }
         : query.snoozed
           ? { type: { not: 'DRAFTS' } }
           : { type: 'INBOX' },

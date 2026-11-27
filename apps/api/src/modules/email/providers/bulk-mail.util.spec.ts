@@ -80,6 +80,48 @@ describe('bulkKindOf', () => {
     expect(bulkKindOf(signals)).toBe('NEWSLETTER');
   });
 
+  it('is a notification for list mail from an alert inbox', () => {
+    // GitHub security advisories carry List-Id but are alerts.
+    const signals = detectBulkMailSignals(
+      { listId: '<repo.gostgmaer.github.com>' },
+      'notifications@github.com',
+      '[gostgmaer] A security advisory on node-forge affects 1 repository',
+    );
+    expect(signals.mailingList).toBe(true);
+    expect(bulkKindOf(signals)).toBe('NOTIFICATION');
+    expect(
+      bulkKindOf(
+        detectBulkMailSignals(
+          { listUnsubscribe: '<https://x.example/u>' },
+          'security-alerts@bank.example',
+          'New sign-in',
+        ),
+      ),
+    ).toBe('NOTIFICATION');
+  });
+
+  it('keeps list mail from noreply@ or updates@ a newsletter', () => {
+    for (const sender of ['noreply@medium.example', 'updates@news.example']) {
+      expect(
+        bulkKindOf(
+          detectBulkMailSignals(
+            { listUnsubscribe: '<https://x.example/u>' },
+            sender,
+            'Your weekly digest',
+          ),
+        ),
+      ).toBe('NEWSLETTER');
+    }
+  });
+
+  it('is a newsletter for marketing subjects, even from an alert inbox', () => {
+    expect(
+      bulkKindOf(
+        detectBulkMailSignals({}, 'alerts@shop.example', 'Black Friday sale'),
+      ),
+    ).toBe('NEWSLETTER');
+  });
+
   it('is a newsletter for marketing subjects', () => {
     expect(
       bulkKindOf(detectBulkMailSignals({}, human, 'Black Friday sale')),

@@ -6,6 +6,8 @@ import type { AttachmentInput } from "@/lib/api/types";
 
 /** The API's per-message limit (MAX_ATTACHMENT_BYTES). */
 const MAX_TOTAL_BYTES = 3 * 1024 * 1024;
+/** The API's per-message file count (ArrayMaxSize on the send DTOs). */
+const MAX_FILES = 10;
 
 function readAsBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -30,7 +32,7 @@ export function formatFileSize(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
-/** Pick files to send with a message (3 MB in total). */
+/** Pick files to send with a message (up to 10 files, 3 MB in total). */
 export function AttachmentPicker({
   value,
   onChange,
@@ -44,6 +46,10 @@ export function AttachmentPicker({
   async function addFiles(files: FileList | null) {
     if (!files?.length) return;
     setError(null);
+    if (value.length + files.length > MAX_FILES) {
+      setError(`You can attach up to ${MAX_FILES} files per message.`);
+      return;
+    }
     const added: AttachmentInput[] = [];
     for (const file of Array.from(files)) {
       added.push({

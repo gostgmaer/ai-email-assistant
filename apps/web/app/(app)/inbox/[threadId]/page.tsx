@@ -16,6 +16,7 @@ import { Avatar } from "@/components/ui/Avatar";
 import { Button } from "@/components/ui/Button";
 import { ErrorState } from "@/components/ui/EmptyState";
 import { FullPageSpinner, Spinner } from "@/components/ui/Spinner";
+import { ApiError } from "@/lib/api/client";
 import type { EmailThreadDetail } from "@/lib/api/types";
 import { summarizeThread } from "@/lib/services/ai.service";
 import { listAccountMembers } from "@/lib/services/email-accounts.service";
@@ -169,9 +170,22 @@ export default function ThreadPage() {
   if (isLoading) return <FullPageSpinner />;
 
   if (isError || !thread) {
+    const notFound = error instanceof ApiError && error.status === 404;
     return (
       <ErrorState
-        message={error instanceof Error ? error.message : "Thread not found"}
+        title={notFound ? "This conversation isn't available" : undefined}
+        message={
+          notFound
+            ? "It may have been deleted, or you no longer have access to its mailbox."
+            : error instanceof Error
+              ? error.message
+              : "Couldn't load this conversation."
+        }
+        action={
+          <Link href={inboxHref} className="text-sm font-medium text-indigo-600 hover:underline">
+            Back to inbox
+          </Link>
+        }
       />
     );
   }

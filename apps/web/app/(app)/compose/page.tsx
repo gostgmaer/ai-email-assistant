@@ -25,13 +25,32 @@ import {
 } from "@/lib/services/email.service";
 import { formatDateTime, participantListLabel } from "@/lib/utils/format";
 import { textToSafeHtml } from "@/lib/utils/html";
-import { parseRecipients, recipientsToInputValue } from "@/lib/utils/recipients";
+import {
+  parseRecipients,
+  recipientsError,
+  recipientsToInputValue,
+} from "@/lib/utils/recipients";
+
+const validRecipients = (value: string | undefined) => !recipientsError(value);
+const recipientsIssue = {
+  error: (issue: { input: unknown }) =>
+    recipientsError(issue.input as string | undefined),
+};
 
 const composeSchema = z.object({
   accountId: z.string().min(1, "Select an account to send from"),
-  to: z.string().min(1, "At least one recipient is required"),
-  cc: z.string().optional(),
-  bcc: z.string().optional(),
+  to: z
+    .string()
+    .min(1, "At least one recipient is required")
+    .refine(validRecipients, recipientsIssue),
+  cc: z
+    .string()
+    .optional()
+    .refine(validRecipients, recipientsIssue),
+  bcc: z
+    .string()
+    .optional()
+    .refine(validRecipients, recipientsIssue),
   subject: z.string().min(1, "Subject is required"),
   body: z.string().min(1, "Message body is required"),
 });
@@ -301,6 +320,9 @@ function ComposeContent() {
               {...register("cc")}
               className="w-full rounded-md border border-zinc-300 px-3 py-2 text-sm"
             />
+            {errors.cc && (
+              <p className="mt-1 text-xs text-red-600">{errors.cc.message}</p>
+            )}
           </div>
           <div>
             <label className="mb-1 block text-xs font-medium text-zinc-600">Bcc</label>
@@ -308,6 +330,9 @@ function ComposeContent() {
               {...register("bcc")}
               className="w-full rounded-md border border-zinc-300 px-3 py-2 text-sm"
             />
+            {errors.bcc && (
+              <p className="mt-1 text-xs text-red-600">{errors.bcc.message}</p>
+            )}
           </div>
         </div>
 

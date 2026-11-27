@@ -903,13 +903,15 @@ export class AiClientService {
           `AI service request to ${path} timed out after ${timeoutMs}ms`,
         );
         throw new GatewayTimeoutException(
-          `AI service timed out after ${Math.round(timeoutMs / 1000)}s`,
+          `The AI took too long to answer (over ${Math.round(timeoutMs / 1000)} seconds). Try again in a minute.`,
         );
       }
       this.logger.error(
         `AI service request to ${path} failed: ${String(error)}`,
       );
-      throw new BadGatewayException('AI service is unreachable');
+      throw new BadGatewayException(
+        "The AI isn't available right now. Try again in a few minutes.",
+      );
     }
 
     // 422 means "well-formed request, semantically invalid" (e.g.

@@ -73,6 +73,11 @@ export interface BulkMailSignals {
   /** List-Unsubscribe or List-Id is present: mailing-list mail. Together
    * with `marketing`, what makes bulk mail a newsletter (bulkKindOf). */
   mailingList: boolean;
+  /** The sender is an alert/notification inbox (notifications@github.com,
+   * security-alerts@…). Such mail often carries list headers but is an
+   * alert, not a newsletter — see bulkKindOf. Optional: older callers and
+   * fixtures don't set it. */
+  notificationSender?: boolean;
 }
 
 // Real-world test against a live inbox showed many automated senders (job
@@ -113,6 +118,10 @@ const AUTO_REPLY_SUBJECT =
 // can be a person, so it isn't a sync filter — but it's never a
 // conversation partner an autonomous reply should go to).
 const BOUNCE_SENDER_LOCAL_PART = /^(mailer.?daemon|postmaster)$/i;
+
+// Alert/notification inboxes. Narrower than AUTOMATED_SENDER_LOCAL_PART on
+// purpose: plenty of real newsletters come from noreply@ or updates@.
+const NOTIFICATION_SENDER_LOCAL_PART = /notification|alert/i;
 
 /**
  * True for addresses that are structurally incapable of reading a reply
@@ -170,6 +179,9 @@ export function detectBulkMailSignals(
       (!!subject && AUTO_REPLY_SUBJECT.test(subject)) ||
       BOUNCE_SENDER_LOCAL_PART.test(senderAddress?.split('@')[0] ?? ''),
     mailingList,
+    notificationSender: NOTIFICATION_SENDER_LOCAL_PART.test(
+      senderAddress?.split('@')[0] ?? '',
+    ),
   };
 }
 
@@ -214,7 +226,14 @@ export function bulkKindOf(
   if (!isBulkMail(signals, settings)) {
     return null;
   }
-  return signals.mailingList || signals.marketing
+  // List headers alone don't make a newsletter when the sender is an alert
+  // inbox: GitHub security advisories carry List-Id, and filing them as
+  // newsletters hid them from Ask and offered them to "Clean up
+  // newsletters". Marketing wording still wins.
+  if (signals.marketing) {
+    return 'NEWSLETTER';
+  }
+  return signals.mailingList && !signals.notificationSender
     ? 'NEWSLETTER'
     : 'NOTIFICATION';
 }

@@ -63,9 +63,9 @@ function CalendarAccountsContent() {
           Connected calendars
         </h1>
         <p className="text-sm text-zinc-500">
-          Connect Google or Outlook Calendar to look up availability. Meeting
-          creation and AI meeting suggestions are coming in a later phase —
-          this connects the calendar and reads busy/free time only.
+          Connect Google or Outlook Calendar so the app can offer your free
+          times when an email asks to meet, book the time that&apos;s picked,
+          and tell the AI how busy you are when it writes replies.
         </p>
       </div>
 

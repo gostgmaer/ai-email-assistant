@@ -12,7 +12,7 @@ The first sync runs in the background and can take a few minutes, longer for a v
 **An email I'm expecting isn't here.**
 Work through these:
 1. On **Settings → Accounts**, click **Sync now** on the mailbox, wait a minute and look again.
-2. Check the other folders (**Archive**, **Spam**) and the **Snoozed** tab.
+2. Check the other folders (**Archive**, **Spam**) and the **Snoozed** tab. Email filed under one of your own Gmail labels or Outlook folders is under **Archive**.
 3. Check the chips: you may be looking at **Needs reply** while the email is under **FYI** or **Notifications**. Click **All**.
 4. Newsletters and marketing mail are left out unless the owner turned on **Keep newsletters**. One-time codes, receipts and similar automatic mail may be left out by **Sync filters**. See [Sync filters](/help/07-settings-accounts#sync-filters).
 5. If the button on the mailbox says **Resume sync**, syncing is paused. The owner can click it to restart.
@@ -22,6 +22,9 @@ Go to **Settings → Accounts** and look at the label next to the mailbox's addr
 - **reconnect needed:** the app lost permission to read the mailbox, often after a password change or after access was removed in your Google or Microsoft account. Click the **Reconnect** link on the card and sign in again. Your settings are kept. For other email services, the card tells you to disconnect the mailbox and connect it again with the current password.
 - **error:** something went wrong several times in a row, and the reason is shown under the address. The app keeps retrying on its own, less often each time. If it doesn't clear within a few hours, click **Sync now**, and if that fails, ask whoever runs the app.
 - **syncing:** it's working right now. **synced** means everything is fine.
+
+**I opened a link and see "This conversation isn't available".**
+The email was deleted, or you're no longer a member of the shared mailbox it belongs to. Click **Back to inbox**.
 
 **I can't find an email with Search.**
 Search looks for your words exactly as typed, next to each other, in the subject, the sender and the email text. Try fewer words, or one unusual word such as a name or a number. If you don't remember the exact words, use **Ask AI** instead: *"the email from Dana about the invoice"*.

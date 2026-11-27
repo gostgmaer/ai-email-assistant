@@ -285,6 +285,14 @@ describe('InboxService', () => {
       });
       expect(folderOf(prisma)).toEqual({ type: 'SENT' });
     });
+
+    it("includes the user's own labels/folders under Archive", async () => {
+      const { service, prisma } = buildDeps();
+      await service.listThreads('user-1', { folderType: 'ARCHIVE' });
+      expect(folderOf(prisma)).toEqual({
+        type: { in: ['ARCHIVE', 'CUSTOM'] },
+      });
+    });
   });
 
   describe('snooze', () => {
