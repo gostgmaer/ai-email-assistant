@@ -347,6 +347,7 @@ export class EmailAccountService {
       filterBilling?: boolean;
       filterShipping?: boolean;
       filterCalendar?: boolean;
+      keepNewsletters?: boolean;
       prohibitedPhrases?: string[];
       autoSendEnabled?: boolean;
       autoSendHourlyCap?: number;
@@ -401,6 +402,22 @@ export class EmailAccountService {
         data: { deletedAt: new Date(), syncEnabled: false },
       }),
       this.prisma.emailCredential.deleteMany({ where: { accountId } }),
+      // Learned from the account's mail, so it goes with it.
+      this.prisma.writingStyleProfile.deleteMany({ where: { accountId } }),
+      this.prisma.emailChunk.deleteMany({ where: { accountId } }),
+      this.prisma.improvementSuggestion.deleteMany({ where: { accountId } }),
+      this.prisma.threadMetrics.deleteMany({ where: { accountId } }),
+      this.prisma.insightsSnapshot.deleteMany({ where: { accountId } }),
+      this.prisma.aiDraftOutcome.updateMany({
+        where: { accountId },
+        data: { draftText: null, sentText: null },
+      }),
+      // With the credentials gone these drafts can never be sent, so a
+      // chain still waiting would sit in its approvers' queues for nothing.
+      this.prisma.approvalChain.updateMany({
+        where: { accountId, status: 'PENDING' },
+        data: { status: 'CANCELLED' },
+      }),
     ]);
   }
 
@@ -476,8 +493,36 @@ export class EmailAccountService {
       );
     }
 
-    await this.prisma.accountMember.deleteMany({
-      where: { accountId, userId: targetUserId },
+    // Everything that names the removed user on this account goes in the
+    // same transaction as the membership itself, so nothing is left
+    // pointing at someone who can no longer open the account.
+    await this.prisma.$transaction(async (tx) => {
+      const { count } = await tx.accountMember.deleteMany({
+        where: { accountId, userId: targetUserId },
+      });
+      if (count === 0) return;
+
+      await tx.emailThread.updateMany({
+        where: { accountId, assignedToUserId: targetUserId },
+        data: { assignedToUserId: null },
+      });
+
+      // A chain still waiting on them could never finish, and a PENDING
+      // chain blocks sending the draft by hand. Cancelling hands the draft
+      // back to a person, as deleting the draft does (ComposeService).
+      await tx.approvalChain.updateMany({
+        where: {
+          accountId,
+          status: 'PENDING',
+          steps: {
+            some: {
+              approverUserId: targetUserId,
+              status: { in: ['PENDING', 'WAITING'] },
+            },
+          },
+        },
+        data: { status: 'CANCELLED' },
+      });
     });
   }
 

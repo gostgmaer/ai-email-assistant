@@ -1,11 +1,14 @@
 import { apiFetch, apiFetchBlob } from "../api/client";
 import type {
+  DraftDiscardReason,
   AttachmentInput,
   EmailMessage,
   EmailThreadDetail,
   MailFolderSummary,
   ThreadNote,
   ThreadsPage,
+  ThreadTriage,
+  TriageCounts,
 } from "../api/types";
 
 export interface ListThreadsParams {
@@ -13,6 +16,7 @@ export interface ListThreadsParams {
   folderType?: string;
   q?: string;
   priority?: string;
+  triage?: ThreadTriage;
   snoozed?: boolean;
   page?: number;
   limit?: number;
@@ -26,11 +30,62 @@ export async function listThreads(
   if (params.folderType) query.set("folderType", params.folderType);
   if (params.q) query.set("q", params.q);
   if (params.priority) query.set("priority", params.priority);
+  if (params.triage) query.set("triage", params.triage);
   if (params.snoozed) query.set("snoozed", "true");
   if (params.page) query.set("page", String(params.page));
   if (params.limit) query.set("limit", String(params.limit));
   const qs = query.toString();
   return apiFetch<ThreadsPage>(`/email/threads${qs ? `?${qs}` : ""}`);
+}
+
+export async function getTriageCounts(accountId?: string): Promise<TriageCounts> {
+  const qs = accountId ? `?accountId=${encodeURIComponent(accountId)}` : "";
+  return apiFetch<TriageCounts>(`/email/threads/triage-counts${qs}`);
+}
+
+export async function previewNewsletterCleanup(
+  olderThanDays: number,
+  accountId?: string,
+): Promise<{ count: number }> {
+  const query = new URLSearchParams({ olderThanDays: String(olderThanDays) });
+  if (accountId) query.set("accountId", accountId);
+  return apiFetch<{ count: number }>(
+    `/email/threads/cleanup-newsletters?${query.toString()}`,
+  );
+}
+
+export interface NewsletterCleanupResult {
+  archived: number;
+  failed: number;
+  remaining: number;
+}
+
+/** Archives old inbox newsletters in the mailbox itself, not only here. */
+export async function cleanupNewsletters(
+  olderThanDays: number,
+  accountId?: string,
+): Promise<NewsletterCleanupResult> {
+  return apiFetch<NewsletterCleanupResult>(
+    "/email/threads/cleanup-newsletters",
+    { method: "POST", body: { olderThanDays, accountId } },
+  );
+}
+
+export interface UnsubscribeOptions {
+  oneClickUrl?: string;
+  url?: string;
+  mailto?: { address: string; subject?: string; body?: string };
+}
+
+export async function getUnsubscribeOptions(
+  threadId: string,
+): Promise<UnsubscribeOptions> {
+  return apiFetch<UnsubscribeOptions>(`/email/threads/${threadId}/unsubscribe`);
+}
+
+/** RFC 8058 one-click unsubscribe, sent by the server. */
+export async function unsubscribeOneClick(threadId: string): Promise<void> {
+  await apiFetch(`/email/threads/${threadId}/unsubscribe`, { method: "POST" });
 }
 
 export async function getThread(id: string): Promise<EmailThreadDetail> {
@@ -81,14 +136,51 @@ export async function deleteThreadNote(
 export interface FollowUpCandidate {
   threadId: string;
   subject: string | null;
+  snippet: string | null;
+  summary: string | null;
   lastMessageAt: string | null;
   daysSinceLastMessage: number | null;
+  /** When "remind me if nobody replies" fires; null when no reminder is set. */
+  followUpAt: string | null;
+  /** The recipients of the user's last message, minus the account itself. */
+  waitingOn: { name?: string; address: string }[];
   account: { id: string; provider: string; email: string };
   relatedMeetingRequests: { id: string; description: string }[];
+  /** Open promises the user made on this thread (Tasks → commitments). */
+  openCommitments: { id: string; description: string; dueDate: string | null }[];
 }
 
-export async function listFollowUps(): Promise<FollowUpCandidate[]> {
-  return apiFetch<FollowUpCandidate[]>("/email/follow-ups");
+/** Threads where the user sent the last message and nobody has answered,
+ * waiting at least `olderThanDays` (0 = all of them). */
+export async function listFollowUps(
+  olderThanDays = 0,
+): Promise<FollowUpCandidate[]> {
+  return apiFetch<FollowUpCandidate[]>(
+    `/email/follow-ups?olderThanDays=${olderThanDays}`,
+  );
+}
+
+/** waiting=false hides a thread from the Waiting view (and cancels its
+ * reminder) until the user sends another message on it. */
+export async function setWaiting(
+  threadId: string,
+  waiting: boolean,
+): Promise<void> {
+  await apiFetch(`/email/threads/${threadId}/waiting`, {
+    method: "PATCH",
+    body: { waiting },
+  });
+}
+
+/** Sets, or with null cancels, "remind me if nobody replies". */
+export async function setFollowUpReminder(
+  threadId: string,
+  days: number | null,
+): Promise<void> {
+  await apiFetch(`/email/threads/${threadId}/follow-up-reminder`, {
+    method: "PATCH",
+    body: { days },
+  });
 }
 
 export interface MessageWithAccount extends EmailMessage {
@@ -212,6 +304,10 @@ export async function listAccountFolders(
   return apiFetch<MailFolderSummary[]>(`/email/accounts/${accountId}/folders`);
 }
 
-export async function deleteDraft(id: string): Promise<void> {
-  await apiFetch(`/email/drafts/${id}`, { method: "DELETE" });
+export async function deleteDraft(
+  id: string,
+  reason?: DraftDiscardReason,
+): Promise<void> {
+  const query = reason ? `?reason=${reason}` : "";
+  await apiFetch(`/email/drafts/${id}${query}`, { method: "DELETE" });
 }

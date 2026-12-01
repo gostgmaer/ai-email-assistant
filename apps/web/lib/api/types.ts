@@ -45,6 +45,8 @@ export interface EmailAccount {
   filterBilling: boolean;
   filterShipping: boolean;
   filterCalendar: boolean;
+  /** Keep newsletters in a Newsletters group instead of dropping them. */
+  keepNewsletters: boolean;
   prohibitedPhrases: string[];
   autoSendEnabled: boolean;
   autoSendHourlyCap: number;
@@ -247,6 +249,9 @@ export interface GenerationMetadata {
     filename: string;
     distance: number;
   }>;
+  /** Held AI drafts only: statements the AI's own check found unsupported
+   * by the conversation (possible invented facts). */
+  unsupportedClaims?: string[];
 }
 
 export interface EmailMessage {
@@ -287,6 +292,8 @@ export interface EmailMessage {
    * processed before this existed. */
   needsReply?: boolean | null;
   replyReason?: string | null;
+  /** Raw List-Unsubscribe header; set on newsletter mail. */
+  listUnsubscribe?: string | null;
 }
 
 /** An AI-generated reply held for review, as surfaced on the message it
@@ -324,6 +331,7 @@ export type NotificationEvent =
   | "DIGEST"
   | "FOLLOW_UP"
   | "SNOOZE_WAKE"
+  | "COMMITMENT_DUE"
   | "AUTOMATION";
 
 export type NotificationChannel = "IN_APP" | "EMAIL" | "SLACK";
@@ -347,6 +355,35 @@ export interface AgentTemplate {
   description: string;
   systemPrompt: string;
   suggestedRules: { name: string }[];
+}
+
+/** How the account's owner writes, learned from their sent mail and used
+ * by AI replies and rewrites (GET /email-accounts/:id/writing-style). */
+export interface WritingStyle {
+  /** e.g. "Hi {name}," — {name} is the recipient. */
+  greeting: string | null;
+  signOff: string | null;
+  formality: "casual" | "neutral" | "formal";
+  length: "short" | "medium" | "long";
+  medianWords: number | null;
+  language: string | null;
+  commonPhrases: string[];
+  notes: string | null;
+}
+
+export interface WritingStyleView {
+  profile: WritingStyle;
+  sampleCount: number;
+  enabled: boolean;
+  builtAt: string;
+  editedAt: string | null;
+  createdAt: string;
+  /** Median edit distance of sent AI drafts (0 = unchanged, 1 = rewritten)
+   * in the 30 days before the profile existed and the 30 days since. */
+  editStats: {
+    before: { median: number | null; count: number };
+    after: { median: number | null; count: number };
+  };
 }
 
 export interface DraftQualityMetrics {
@@ -422,6 +459,11 @@ export interface ThreadDetailMessage extends EmailMessage {
   draftReplies: PendingDraftReply[];
 }
 
+/** Smart triage inbox groups (EmailThread.triage on the API). */
+export type ThreadTriage = "NEEDS_REPLY" | "FYI" | "NOTIFICATION" | "NEWSLETTER";
+
+export type TriageCounts = Record<ThreadTriage | "all", number>;
+
 export interface EmailThreadSummary {
   id: string;
   folderId: string;
@@ -440,6 +482,12 @@ export interface EmailThreadSummary {
   messages: EmailMessage[];
   assignedTo: ThreadAssignee | null;
   _count: { messages: number };
+  /** AI summary of the conversation; null until it has 2+ messages or
+   * someone clicks Summarize. */
+  summary: string | null;
+  summaryKeyPoints: string[];
+  /** Null until the triage scan reaches an older thread. */
+  triage: ThreadTriage | null;
 }
 
 // Deliberately NOT `Omit<EmailThreadSummary, "messages">` — InboxService.getThread
@@ -453,6 +501,7 @@ export interface EmailThreadDetail {
   snippet: string | null;
   lastMessageAt: string | null;
   snoozedUntil: string | null;
+  tasks: ThreadMeetingTask[];
   account: { id: string; provider: EmailProvider; email: string; userId: string };
   folder: {
     id: string;
@@ -464,6 +513,12 @@ export interface EmailThreadDetail {
   messages: ThreadDetailMessage[];
   assignedTo: ThreadAssignee | null;
   notes: ThreadNote[];
+  summary: string | null;
+  summaryKeyPoints: string[];
+  /** The newest message is the user's own — they're waiting on a reply. */
+  lastMessageFromSelf: boolean;
+  followUpAt: string | null;
+  triage: ThreadTriage | null;
 }
 
 export interface Pagination {
@@ -506,7 +561,11 @@ export interface BusyInterval {
   end: string;
 }
 
-export type TaskType = "ACTION_ITEM" | "MEETING_REQUEST";
+export type TaskType =
+  | "ACTION_ITEM"
+  | "MEETING_REQUEST"
+  | "FOLLOW_UP"
+  | "COMMITMENT";
 export type TaskStatus = "PENDING" | "DONE" | "DISMISSED";
 
 export interface Task {
@@ -590,6 +649,93 @@ export interface ApprovalChain {
     threadId: string;
   } | null;
   account: { id: string; email: string };
+}
+
+/** The numbers /insights shows, pre-computed nightly. */
+export interface InsightsData {
+  responseTimes: {
+    lastWeek: ResponseTimeSummary;
+    previousWeek: ResponseTimeSummary;
+  };
+  workload: {
+    userId: string | null;
+    name: string;
+    openThreads: number;
+    waitingOnReply: number;
+  }[];
+  aiByWeek: (AiOutcomeSummary & { weekStart: string })[];
+  aiByAgent: (AiOutcomeSummary & { agentId: string | null; name: string })[];
+  safety: { check: string; count: number }[];
+}
+
+export interface ResponseTimeSummary {
+  medianMs: number | null;
+  answered: number;
+  unanswered: number;
+}
+
+export interface AiOutcomeSummary {
+  autoSent: number;
+  heldThenSent: number;
+  heldThenDiscarded: number;
+  averageEditDistance: number | null;
+}
+
+export interface InsightsView {
+  computedAt: string | null;
+  data: InsightsData | null;
+}
+
+export type DraftDiscardReason =
+  | "WRONG_FACTS"
+  | "WRONG_TONE"
+  | "SHOULD_NOT_REPLY"
+  | "TOO_LONG"
+  | "OTHER";
+
+export interface ImprovementSuggestion {
+  id: string;
+  accountId: string;
+  kind: "AGENT_INSTRUCTION" | "HOLD_DOMAIN" | "HOLD_CATEGORY";
+  target: string;
+  change: string;
+  rationale: string;
+  evidence: {
+    label: string;
+    reviewed: number;
+    discarded: number;
+    heavilyEdited: number;
+    reasons: Record<string, number>;
+    examples: { draft: string; sent: string | null }[];
+  };
+  status: "PENDING" | "APPROVED" | "REJECTED";
+  decidedAt: string | null;
+  createdAt: string;
+}
+
+export interface MeetingSlot {
+  start: string;
+  end: string;
+}
+
+export interface MeetingProposal {
+  title: string;
+  slots: MeetingSlot[];
+  timezone: string;
+  otherTimezone: string | null;
+  calendarAccountId: string;
+  attendeeEmail: string | null;
+}
+
+/** A thread's meeting request, as the thread view's card shows it. */
+export interface ThreadMeetingTask {
+  id: string;
+  description: string;
+  status: TaskStatus;
+  meetingProposal: MeetingProposal | null;
+  proposedAt: string | null;
+  pickedSlotIndex: number | null;
+  calendarEventUrl: string | null;
 }
 
 export interface MeetingTimeSuggestion {

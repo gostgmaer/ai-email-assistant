@@ -5,16 +5,16 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
-import { useForm } from "react-hook-form";
+import { useForm, useWatch } from "react-hook-form";
 import { z } from "zod";
 
 import { AttachmentPicker, RemindSelect } from "@/components/inbox/AttachmentPicker";
+import { RewriteMenu } from "@/components/inbox/RewriteMenu";
 import { Button } from "@/components/ui/Button";
 import type { AttachmentInput } from "@/lib/api/types";
 import { FullPageSpinner } from "@/components/ui/Spinner";
 import { getApprovalChainForDraft } from "@/lib/services/approval-chains.service";
 import { listEmailAccounts } from "@/lib/services/email-accounts.service";
-import { rewrite } from "@/lib/services/ai.service";
 import {
   deleteDraft,
   getMessage,
@@ -24,13 +24,33 @@ import {
   updateDraft,
 } from "@/lib/services/email.service";
 import { formatDateTime, participantListLabel } from "@/lib/utils/format";
-import { parseRecipients, recipientsToInputValue } from "@/lib/utils/recipients";
+import { textToSafeHtml } from "@/lib/utils/html";
+import {
+  parseRecipients,
+  recipientsError,
+  recipientsToInputValue,
+} from "@/lib/utils/recipients";
+
+const validRecipients = (value: string | undefined) => !recipientsError(value);
+const recipientsIssue = {
+  error: (issue: { input: unknown }) =>
+    recipientsError(issue.input as string | undefined),
+};
 
 const composeSchema = z.object({
   accountId: z.string().min(1, "Select an account to send from"),
-  to: z.string().min(1, "At least one recipient is required"),
-  cc: z.string().optional(),
-  bcc: z.string().optional(),
+  to: z
+    .string()
+    .min(1, "At least one recipient is required")
+    .refine(validRecipients, recipientsIssue),
+  cc: z
+    .string()
+    .optional()
+    .refine(validRecipients, recipientsIssue),
+  bcc: z
+    .string()
+    .optional()
+    .refine(validRecipients, recipientsIssue),
   subject: z.string().min(1, "Subject is required"),
   body: z.string().min(1, "Message body is required"),
 });
@@ -43,7 +63,6 @@ function ComposeContent() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const [rewriteError, setRewriteError] = useState<string | null>(null);
-  const [rewriteLoading, setRewriteLoading] = useState(false);
   const [attachments, setAttachments] = useState<AttachmentInput[]>([]);
   const [remindDays, setRemindDays] = useState<number | undefined>();
 
@@ -86,11 +105,14 @@ function ComposeContent() {
     getValues,
     setValue,
     reset,
+    control,
     formState: { errors, isSubmitting },
   } = useForm<ComposeFormValues>({
     resolver: zodResolver(composeSchema),
     defaultValues: { accountId: "", to: "", cc: "", bcc: "", subject: "", body: "" },
   });
+  const body = useWatch({ control, name: "body" });
+  const accountId = useWatch({ control, name: "accountId" });
 
   useEffect(() => {
     if (!draftMessage) return;
@@ -106,15 +128,33 @@ function ComposeContent() {
 
   useEffect(() => {
     if (!draftId && accounts && accounts.length > 0 && !getValues("accountId")) {
+      // ?accountId= (e.g. an unsubscribe request from a newsletter thread)
+      // picks the account it came from, if it's still one of the user's.
+      const requested = accounts.find(
+        (account) => account.id === searchParams.get("accountId"),
+      );
       const primary = accounts.find((account) => account.isPrimary) ?? accounts[0];
-      setValue("accountId", primary.id);
+      setValue("accountId", (requested ?? primary).id);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [accounts, draftId]);
 
+  // A prefilled new message (?to=&subject=&body=) — filled once, then the
+  // user edits and sends it like any other.
+  useEffect(() => {
+    if (draftId) return;
+    for (const field of ["to", "subject", "body"] as const) {
+      const value = searchParams.get(field);
+      if (value && !getValues(field)) {
+        setValue(field, value);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draftId]);
+
   const sendMutation = useMutation({
     mutationFn: async (values: ComposeFormValues) => {
-      const bodyHtml = `<p>${values.body.replace(/\n/g, "<br />")}</p>`;
+      const bodyHtml = textToSafeHtml(values.body);
 
       if (draftId) {
         return sendDraft(draftId);
@@ -140,7 +180,7 @@ function ComposeContent() {
 
   const saveDraftMutation = useMutation({
     mutationFn: async (values: ComposeFormValues) => {
-      const bodyHtml = values.body ? `<p>${values.body.replace(/\n/g, "<br />")}</p>` : undefined;
+      const bodyHtml = values.body ? textToSafeHtml(values.body) : undefined;
       const payload = {
         to: values.to ? parseRecipients(values.to) : undefined,
         cc: values.cc ? parseRecipients(values.cc) : undefined,
@@ -169,21 +209,6 @@ function ComposeContent() {
       router.push("/inbox?folderType=DRAFTS");
     },
   });
-
-  async function handleRewrite() {
-    const body = getValues("body");
-    if (!body.trim()) return;
-    setRewriteLoading(true);
-    setRewriteError(null);
-    try {
-      const result = await rewrite(body);
-      setValue("body", result.text);
-    } catch (error) {
-      setRewriteError(error instanceof Error ? error.message : "Rewrite failed");
-    } finally {
-      setRewriteLoading(false);
-    }
-  }
 
   if (accountsLoading || (draftId && draftLoading)) return <FullPageSpinner />;
 
@@ -295,6 +320,9 @@ function ComposeContent() {
               {...register("cc")}
               className="w-full rounded-md border border-zinc-300 px-3 py-2 text-sm"
             />
+            {errors.cc && (
+              <p className="mt-1 text-xs text-red-600">{errors.cc.message}</p>
+            )}
           </div>
           <div>
             <label className="mb-1 block text-xs font-medium text-zinc-600">Bcc</label>
@@ -302,6 +330,9 @@ function ComposeContent() {
               {...register("bcc")}
               className="w-full rounded-md border border-zinc-300 px-3 py-2 text-sm"
             />
+            {errors.bcc && (
+              <p className="mt-1 text-xs text-red-600">{errors.bcc.message}</p>
+            )}
           </div>
         </div>
 
@@ -323,15 +354,14 @@ function ComposeContent() {
             <label className="block text-xs font-medium text-zinc-600">
               Message
             </label>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={handleRewrite}
-              loading={rewriteLoading}
-            >
-              Rewrite with AI
-            </Button>
+            <RewriteMenu
+              text={body}
+              onChange={(text) =>
+                setValue("body", text, { shouldDirty: true, shouldValidate: true })
+              }
+              onError={setRewriteError}
+              accountId={accountId}
+            />
           </div>
           <textarea
             {...register("body")}

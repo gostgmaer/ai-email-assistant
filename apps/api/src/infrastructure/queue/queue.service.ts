@@ -10,6 +10,7 @@ import {
   DocumentJobs,
   EmailSyncJobs,
   NotificationJobs,
+  SearchIndexJobs,
 } from './constants/job.constants';
 import { QueueNames } from './constants/queue.constants';
 import {
@@ -25,6 +26,13 @@ const DAILY_DIGEST_CRON = '0 * * * *';
 const APPROVAL_SWEEP_INTERVAL_MS = 15 * 60 * 1000;
 const RULE_EXECUTION_CLEANUP_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const FOLLOW_UP_SCAN_INTERVAL_MS = 60 * 60 * 1000;
+const TRIAGE_SCAN_INTERVAL_MS = 5 * 60 * 1000;
+const COMMITMENT_SCAN_INTERVAL_MS = 5 * 60 * 1000;
+const WRITING_STYLE_REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const IMPROVEMENT_ANALYSIS_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
+const INSIGHTS_REFRESH_CRON = '30 1 * * *';
+// New mail is searchable in "Ask your inbox" within about a minute.
+const SEARCH_INDEX_SCAN_INTERVAL_MS = 60 * 1000;
 
 /** Everything DocumentsProcessingProcessor needs to call the AI service and
  * update the Document row, without re-querying the DB or re-deriving the
@@ -74,6 +82,8 @@ export class QueueService {
     private readonly approvalsQueue: Queue,
     @InjectQueue(QueueNames.Automation)
     private readonly automationQueue: Queue,
+    @InjectQueue(QueueNames.SearchIndex)
+    private readonly searchIndexQueue: Queue,
   ) {}
 
   async enqueueInitialSync(accountId: string): Promise<void> {
@@ -277,6 +287,69 @@ export class QueueService {
     );
   }
 
+  /** Idempotent: registers the smart-triage backfill scan. */
+  async scheduleTriageScan(): Promise<void> {
+    await this.automationQueue.upsertJobScheduler(
+      'triage-scan',
+      { every: TRIAGE_SCAN_INTERVAL_MS },
+      { name: AutomationJobs.TriageScan, data: {} },
+    );
+  }
+
+  /** Idempotent: registers the commitment scan over recent sent mail. */
+  async scheduleCommitmentScan(): Promise<void> {
+    await this.automationQueue.upsertJobScheduler(
+      'commitment-scan',
+      { every: COMMITMENT_SCAN_INTERVAL_MS },
+      { name: AutomationJobs.CommitmentScan, data: {} },
+    );
+  }
+
+  /** Idempotent: registers the meeting pick scan. */
+  async scheduleMeetingPickScan(): Promise<void> {
+    await this.automationQueue.upsertJobScheduler(
+      'meeting-pick-scan',
+      { every: COMMITMENT_SCAN_INTERVAL_MS },
+      { name: AutomationJobs.MeetingPickScan, data: {} },
+    );
+  }
+
+  /** Idempotent: registers the weekly look at rejected AI drafts. */
+  async scheduleImprovementAnalysis(): Promise<void> {
+    await this.automationQueue.upsertJobScheduler(
+      'improvement-analysis',
+      { every: IMPROVEMENT_ANALYSIS_INTERVAL_MS },
+      { name: AutomationJobs.ImprovementAnalysis, data: {} },
+    );
+  }
+
+  /** Idempotent: registers the nightly insights refresh. */
+  async scheduleInsightsRefresh(): Promise<void> {
+    await this.automationQueue.upsertJobScheduler(
+      'insights-refresh',
+      { pattern: INSIGHTS_REFRESH_CRON },
+      { name: AutomationJobs.InsightsRefresh, data: {} },
+    );
+  }
+
+  /** Idempotent: registers the daily writing-style refresh. */
+  async scheduleWritingStyleRefresh(): Promise<void> {
+    await this.automationQueue.upsertJobScheduler(
+      'writing-style-refresh',
+      { every: WRITING_STYLE_REFRESH_INTERVAL_MS },
+      { name: AutomationJobs.WritingStyleRefresh, data: {} },
+    );
+  }
+
+  /** Idempotent: registers the recurring "Ask your inbox" indexing scan. */
+  async scheduleSearchIndexScan(): Promise<void> {
+    await this.searchIndexQueue.upsertJobScheduler(
+      'search-index-scan',
+      { every: SEARCH_INDEX_SCAN_INTERVAL_MS },
+      { name: SearchIndexJobs.Scan, data: {} },
+    );
+  }
+
   /** Idempotent: registers the daily RuleExecution retention cleanup. */
   async scheduleRuleExecutionCleanup(): Promise<void> {
     await this.automationQueue.upsertJobScheduler(
@@ -310,6 +383,8 @@ export class QueueService {
         return this.approvalsQueue;
       case QueueNames.Automation:
         return this.automationQueue;
+      case QueueNames.SearchIndex:
+        return this.searchIndexQueue;
     }
   }
 }

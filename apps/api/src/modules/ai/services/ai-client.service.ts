@@ -1,6 +1,8 @@
 import {
   BadGatewayException,
   GatewayTimeoutException,
+  HttpException,
+  HttpStatus,
   Injectable,
   Logger,
   UnprocessableEntityException,
@@ -8,6 +10,10 @@ import {
 import { ConfigService } from '@nestjs/config';
 
 import { EmailMessageDto } from '../dto';
+import {
+  resolveRewriteStyle,
+  RewriteStyle,
+} from '../utils/rewrite-styles.util';
 
 const DEFAULT_AI_REQUEST_TIMEOUT_MS = 60_000;
 // Calls that legitimately take longer than one LLM round-trip: reply
@@ -15,6 +21,8 @@ const DEFAULT_AI_REQUEST_TIMEOUT_MS = 60_000;
 // chunks and embeds a whole file.
 const TIMEOUT_MULTIPLIER: Record<string, number> = {
   '/email/reply': 2,
+  // Up to 50 emails in one prompt.
+  '/email/style-profile': 2,
   '/documents/process': 10,
 };
 
@@ -134,6 +142,46 @@ function mapUsage(usage: RawUsage): TokenUsage {
     outputTokens: usage.output_tokens,
     totalTokens: usage.total_tokens,
   };
+}
+
+interface RawAnswerResponse {
+  answer: string;
+  citations: number[];
+  found: boolean;
+  provider: string;
+  model: string;
+  usage: RawUsage;
+}
+
+interface RawCommitment {
+  text: string;
+  due_date: string | null;
+  due_time: string | null;
+  confidence: number;
+}
+
+interface RawCommitmentsResponse {
+  commitments: RawCommitment[];
+  provider: string;
+  model: string;
+  usage: RawUsage;
+}
+
+interface RawStyleProfile {
+  greeting: string | null;
+  sign_off: string | null;
+  formality: WritingStyle['formality'];
+  length: WritingStyle['length'];
+  language: string | null;
+  common_phrases: string[];
+  notes: string | null;
+}
+
+interface RawStyleProfileResponse {
+  profile: RawStyleProfile;
+  provider: string;
+  model: string;
+  usage: RawUsage;
 }
 
 interface RawSummarizeResponse {
@@ -295,6 +343,81 @@ export interface EmbedQueryResponse {
   model: string;
 }
 
+export interface AnswerSource {
+  n: number;
+  subject: string;
+  sender: string;
+  /** YYYY-MM-DD */
+  date: string;
+  content: string;
+}
+
+export interface AnswerResponse {
+  answer: string;
+  citations: number[];
+  found: boolean;
+  provider: string;
+  model: string;
+  usage: TokenUsage;
+}
+
+export interface CommitmentsInput {
+  subject: string;
+  senderName: string;
+  /** The user's own text, quoted history already stripped. */
+  content: string;
+  /** e.g. "Tuesday 2026-10-27 14:05", on the user's clock. */
+  sentAt: string;
+  /** YYYY-MM-DD of the same moment. */
+  sentDate: string;
+  timezone: string;
+}
+
+export interface Commitment {
+  text: string;
+  /** YYYY-MM-DD, never before sentDate; null when no deadline was named. */
+  dueDate: string | null;
+  /** HH:MM, only with a dueDate. */
+  dueTime: string | null;
+  /** 0..1 */
+  confidence: number;
+}
+
+export interface CommitmentsResponse {
+  commitments: Commitment[];
+  provider: string;
+  model: string;
+  usage: TokenUsage;
+}
+
+/** How the user writes — WritingStyleProfile.profile. No names, numbers or
+ * other details from the mail it was learned from. */
+export interface WritingStyle {
+  /** e.g. "Hi {name}," — {name} is the recipient. */
+  greeting: string | null;
+  signOff: string | null;
+  formality: 'casual' | 'neutral' | 'formal';
+  length: 'short' | 'medium' | 'long';
+  /** Median word count of the samples (computed by apps/api). */
+  medianWords: number | null;
+  language: string | null;
+  commonPhrases: string[];
+  notes: string | null;
+}
+
+export interface StyleProfileResponse {
+  profile: Omit<WritingStyle, 'medianWords'>;
+  provider: string;
+  model: string;
+  usage: TokenUsage;
+}
+
+export interface EmbedBatchResponse {
+  embeddings: number[][];
+  provider: string;
+  model: string;
+}
+
 export interface BusyIntervalInput {
   start: string;
   end: string;
@@ -304,6 +427,36 @@ export interface MeetingTimeSuggestion {
   start: string;
   end: string;
   title: string;
+}
+
+export interface OutcomeGroup {
+  type: 'agent' | 'domain' | 'category';
+  label: string;
+  reviewed: number;
+  discarded: number;
+  heavilyEdited: number;
+  reasons: Record<string, number>;
+  examples: { draft: string; sent: string | null }[];
+}
+
+export interface ImprovementSuggestionResult {
+  /** 1-based number of the group it's about. */
+  group: number;
+  instruction: string;
+  rationale: string;
+}
+
+export interface MeetingPreferences {
+  title: string;
+  durationMinutes: number;
+  /** YYYY-MM-DD; null when the request names no day. */
+  earliestDate: string | null;
+  latestDate: string | null;
+  partOfDay: 'morning' | 'afternoon' | 'any';
+  /** "HH:MM"; null when the request names no time. */
+  preferredTime: string | null;
+  /** The requester's IANA zone, only when the email states it. */
+  otherTimezone: string | null;
 }
 
 export interface SuggestMeetingTimeResponse {
@@ -355,6 +508,9 @@ export class AiClientService {
     // whether a signature will be appended afterwards — see
     // ReplyRequest.sender_profile.
     senderProfile?: SenderProfile,
+    // How the user writes (WritingStyleProfile). Ignored by apps/ai when
+    // systemPromptOverride is set — a persona defines its own voice.
+    writingStyle?: WritingStyle,
   ): Promise<GenerateReplyResponse> {
     const res = await this.post<RawReplyResponse>('/email/reply', {
       subject,
@@ -369,6 +525,7 @@ export class AiClientService {
             has_signature: senderProfile.hasSignature,
           }
         : undefined,
+      writing_style: toRawWritingStyle(writingStyle),
     });
 
     return {
@@ -379,10 +536,16 @@ export class AiClientService {
     };
   }
 
-  async rewrite(draft: string, instruction?: string): Promise<RewriteResponse> {
+  async rewrite(
+    draft: string,
+    instruction?: string,
+    style?: RewriteStyle,
+    writingStyle?: WritingStyle,
+  ): Promise<RewriteResponse> {
     const res = await this.post<RawRewriteResponse>('/email/rewrite', {
       draft,
-      instruction,
+      ...resolveRewriteStyle(style, instruction),
+      writing_style: toRawWritingStyle(writingStyle),
     });
 
     return {
@@ -543,6 +706,80 @@ export class AiClientService {
     return this.post<EmbedQueryResponse>('/documents/embed', { text });
   }
 
+  /** "Ask your inbox": answers `question` from numbered search hits,
+   * citing them as [n]. */
+  async answer(
+    question: string,
+    today: string,
+    sources: AnswerSource[],
+  ): Promise<AnswerResponse> {
+    const res = await this.post<RawAnswerResponse>('/email/answer', {
+      question,
+      today,
+      sources,
+    });
+
+    return { ...res, usage: mapUsage(res.usage) };
+  }
+
+  /** How the user writes, from samples of their own sent mail; `names`
+   * (theirs and their recipients') are scrubbed from the result. */
+  async styleProfile(
+    samples: string[],
+    names: string[],
+  ): Promise<StyleProfileResponse> {
+    const res = await this.post<RawStyleProfileResponse>(
+      '/email/style-profile',
+      { samples, names },
+    );
+
+    return {
+      profile: {
+        greeting: res.profile.greeting,
+        signOff: res.profile.sign_off,
+        formality: res.profile.formality,
+        length: res.profile.length,
+        language: res.profile.language,
+        commonPhrases: res.profile.common_phrases,
+        notes: res.profile.notes,
+      },
+      provider: res.provider,
+      model: res.model,
+      usage: mapUsage(res.usage),
+    };
+  }
+
+  /** Promises the user makes in one sent message, with due dates resolved
+   * against when it was sent. */
+  async commitments(input: CommitmentsInput): Promise<CommitmentsResponse> {
+    const res = await this.post<RawCommitmentsResponse>('/email/commitments', {
+      subject: input.subject,
+      sender_name: input.senderName,
+      content: input.content,
+      sent_at: input.sentAt,
+      sent_date: input.sentDate,
+      timezone: input.timezone,
+    });
+
+    return {
+      commitments: res.commitments.map((commitment) => ({
+        text: commitment.text,
+        dueDate: commitment.due_date,
+        dueTime: commitment.due_time,
+        confidence: commitment.confidence,
+      })),
+      provider: res.provider,
+      model: res.model,
+      usage: mapUsage(res.usage),
+    };
+  }
+
+  /** Several texts in one provider call (at most 100 — the AI service's
+   * MAX_EMBED_BATCH); embeddings come back in the same order. */
+  async embedBatch(texts: string[]): Promise<EmbedBatchResponse> {
+    return this.post<EmbedBatchResponse>('/documents/embed-batch', { texts });
+  }
+
   async suggestMeetingTime(
     description: string,
     referenceDate: string,
@@ -559,6 +796,71 @@ export class AiClientService {
       model: res.model,
       usage: mapUsage(res.usage),
     };
+  }
+
+  /** Proposed changes from patterns in rejected AI drafts. */
+  async improvementSuggestions(
+    groups: OutcomeGroup[],
+  ): Promise<{ suggestions: ImprovementSuggestionResult[] }> {
+    const { suggestions } = await this.post<{
+      suggestions: ImprovementSuggestionResult[];
+    }>('/email/improvement-suggestions', {
+      groups: groups.map((group) => ({
+        type: group.type,
+        label: group.label,
+        reviewed: group.reviewed,
+        discarded: group.discarded,
+        heavily_edited: group.heavilyEdited,
+        reasons: group.reasons,
+        examples: group.examples,
+      })),
+    });
+    return { suggestions };
+  }
+
+  /** What a meeting request asks for; the free slots come from the calendar. */
+  async meetingPreferences(input: {
+    description: string;
+    content: string;
+    now: string;
+    today: string;
+    timezone: string;
+  }): Promise<{ preferences: MeetingPreferences }> {
+    const res = await this.post<{
+      preferences: {
+        title: string;
+        duration_minutes: number;
+        earliest_date: string | null;
+        latest_date: string | null;
+        part_of_day: MeetingPreferences['partOfDay'];
+        preferred_time: string | null;
+        other_timezone: string | null;
+      };
+    }>('/calendar/meeting-preferences', input);
+
+    const { preferences: raw } = res;
+    return {
+      preferences: {
+        title: raw.title,
+        durationMinutes: raw.duration_minutes,
+        earliestDate: raw.earliest_date,
+        latestDate: raw.latest_date,
+        partOfDay: raw.part_of_day,
+        preferredTime: raw.preferred_time,
+        otherTimezone: raw.other_timezone,
+      },
+    };
+  }
+
+  /** Which offered meeting time a reply accepts (1-based), if any. */
+  async meetingPick(
+    slots: string[],
+    content: string,
+  ): Promise<{ picked: number | null; confidence: number }> {
+    const { pick } = await this.post<{
+      pick: { picked: number | null; confidence: number };
+    }>('/calendar/meeting-pick', { slots, content });
+    return pick;
   }
 
   private async post<T>(
@@ -601,13 +903,15 @@ export class AiClientService {
           `AI service request to ${path} timed out after ${timeoutMs}ms`,
         );
         throw new GatewayTimeoutException(
-          `AI service timed out after ${Math.round(timeoutMs / 1000)}s`,
+          `The AI took too long to answer (over ${Math.round(timeoutMs / 1000)} seconds). Try again in a minute.`,
         );
       }
       this.logger.error(
         `AI service request to ${path} failed: ${String(error)}`,
       );
-      throw new BadGatewayException('AI service is unreachable');
+      throw new BadGatewayException(
+        "The AI isn't available right now. Try again in a few minutes.",
+      );
     }
 
     // 422 means "well-formed request, semantically invalid" (e.g.
@@ -622,6 +926,18 @@ export class AiClientService {
       );
     }
 
+    // The LLM/embedding provider's quota, passed through as 429 rather than
+    // a generic 502: callers that run in the background (search indexing)
+    // back off until their next run instead of retrying into the limit, and
+    // a user-facing call can say "try again shortly".
+    if (response.status === 429) {
+      this.logger.warn(`AI provider rate limit reached at ${path}`);
+      throw new HttpException(
+        'The AI provider is rate-limiting requests. Try again shortly.',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+
     if (!response.ok) {
       const text = await response.text();
       this.logger.warn(
@@ -632,4 +948,19 @@ export class AiClientService {
 
     return (await response.json()) as T;
   }
+}
+
+function toRawWritingStyle(style?: WritingStyle) {
+  return style
+    ? {
+        greeting: style.greeting ?? undefined,
+        sign_off: style.signOff ?? undefined,
+        formality: style.formality,
+        length: style.length,
+        median_words: style.medianWords ?? undefined,
+        language: style.language ?? undefined,
+        common_phrases: style.commonPhrases,
+        notes: style.notes ?? undefined,
+      }
+    : undefined;
 }

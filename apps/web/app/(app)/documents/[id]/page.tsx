@@ -37,8 +37,22 @@ export default function DocumentDetailPage() {
   if (isError) {
     return (
       <ErrorState
+        title={
+          error instanceof ApiError && error.status === 404
+            ? "This document isn't available"
+            : undefined
+        }
         message={
-          error instanceof ApiError ? error.message : "Could not load document"
+          error instanceof ApiError && error.status === 404
+            ? "It may have been deleted."
+            : error instanceof ApiError
+              ? error.message
+              : "Could not load document"
+        }
+        action={
+          <Link href="/documents" className="text-sm font-medium text-indigo-600 hover:underline">
+            Back to documents
+          </Link>
         }
       />
     );

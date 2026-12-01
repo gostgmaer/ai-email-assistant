@@ -1,4 +1,8 @@
-import { detectBulkMailSignals } from './bulk-mail.util';
+import {
+  bulkKindOf,
+  DEFAULT_MAIL_FILTER_SETTINGS,
+  detectBulkMailSignals,
+} from './bulk-mail.util';
 
 describe('detectBulkMailSignals — autoReply', () => {
   const human = 'casey@example.com';
@@ -61,4 +65,87 @@ describe('detectBulkMailSignals — autoReply', () => {
       );
     },
   );
+});
+
+describe('bulkKindOf', () => {
+  const human = 'sam@client.io';
+
+  it('is a newsletter for mailing-list mail', () => {
+    const signals = detectBulkMailSignals(
+      { listUnsubscribe: '<https://x.example/u>' },
+      'news@brand.example',
+      'This week',
+    );
+    expect(signals.mailingList).toBe(true);
+    expect(bulkKindOf(signals)).toBe('NEWSLETTER');
+  });
+
+  it('is a notification for list mail from an alert inbox', () => {
+    // GitHub security advisories carry List-Id but are alerts.
+    const signals = detectBulkMailSignals(
+      { listId: '<repo.gostgmaer.github.com>' },
+      'notifications@github.com',
+      '[gostgmaer] A security advisory on node-forge affects 1 repository',
+    );
+    expect(signals.mailingList).toBe(true);
+    expect(bulkKindOf(signals)).toBe('NOTIFICATION');
+    expect(
+      bulkKindOf(
+        detectBulkMailSignals(
+          { listUnsubscribe: '<https://x.example/u>' },
+          'security-alerts@bank.example',
+          'New sign-in',
+        ),
+      ),
+    ).toBe('NOTIFICATION');
+  });
+
+  it('keeps list mail from noreply@ or updates@ a newsletter', () => {
+    for (const sender of ['noreply@medium.example', 'updates@news.example']) {
+      expect(
+        bulkKindOf(
+          detectBulkMailSignals(
+            { listUnsubscribe: '<https://x.example/u>' },
+            sender,
+            'Your weekly digest',
+          ),
+        ),
+      ).toBe('NEWSLETTER');
+    }
+  });
+
+  it('is a newsletter for marketing subjects, even from an alert inbox', () => {
+    expect(
+      bulkKindOf(
+        detectBulkMailSignals({}, 'alerts@shop.example', 'Black Friday sale'),
+      ),
+    ).toBe('NEWSLETTER');
+  });
+
+  it('is a newsletter for marketing subjects', () => {
+    expect(
+      bulkKindOf(detectBulkMailSignals({}, human, 'Black Friday sale')),
+    ).toBe('NEWSLETTER');
+  });
+
+  it('is a notification for other automated mail', () => {
+    expect(
+      bulkKindOf(
+        detectBulkMailSignals({}, 'no-reply@bank.example', 'Statement ready'),
+      ),
+    ).toBe('NOTIFICATION');
+    expect(
+      bulkKindOf(detectBulkMailSignals({}, human, 'Your OTP is 1234')),
+    ).toBe('NOTIFICATION');
+  });
+
+  it('is null for normal mail, and when the category filter is off', () => {
+    expect(bulkKindOf(detectBulkMailSignals({}, human, 'Hello'))).toBeNull();
+    expect(
+      bulkKindOf(detectBulkMailSignals({}, human, 'Big sale'), {
+        ...DEFAULT_MAIL_FILTER_SETTINGS,
+        filterMarketing: false,
+      }),
+    ).toBeNull();
+  });
 });

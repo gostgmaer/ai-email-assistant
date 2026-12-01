@@ -21,19 +21,32 @@ const FOLDER_TYPES = [
   'CUSTOM',
 ] as const;
 
+export const TRIAGE_GROUPS = [
+  'NEEDS_REPLY',
+  'FYI',
+  'NOTIFICATION',
+  'NEWSLETTER',
+] as const;
+
 export class ListThreadsDto {
   @ApiPropertyOptional({ description: 'Limit to a single connected account' })
   @IsOptional()
   @IsUUID()
   accountId?: string;
 
-  @ApiPropertyOptional({ enum: FOLDER_TYPES, default: 'INBOX' })
+  // No class default: InboxService treats a missing folderType as INBOX,
+  // except for the snoozed view, which spans every folder.
+  @ApiPropertyOptional({
+    enum: FOLDER_TYPES,
+    description: 'Defaults to INBOX; the snoozed view defaults to all folders',
+  })
   @IsOptional()
   @IsIn(FOLDER_TYPES)
-  folderType?: (typeof FOLDER_TYPES)[number] = 'INBOX';
+  folderType?: (typeof FOLDER_TYPES)[number];
 
   @ApiPropertyOptional({
-    description: 'Free-text search across subject/snippet/body',
+    description:
+      'Free-text search, ignoring case, across subject, preview, sender name/address and message text',
   })
   @IsOptional()
   @IsString()
@@ -46,6 +59,14 @@ export class ListThreadsDto {
   @IsOptional()
   @IsString()
   priority?: string;
+
+  @ApiPropertyOptional({
+    enum: TRIAGE_GROUPS,
+    description: 'Smart triage: only threads in this inbox group',
+  })
+  @IsOptional()
+  @IsIn(TRIAGE_GROUPS)
+  triage?: (typeof TRIAGE_GROUPS)[number];
 
   @ApiPropertyOptional({
     default: false,

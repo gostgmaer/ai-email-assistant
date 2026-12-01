@@ -70,6 +70,14 @@ export interface BulkMailSignals {
    * still synced — it's the signal that must stop the AI pipeline from
    * auto-sending back, or two responders can loop forever (RFC 3834). */
   autoReply: boolean;
+  /** List-Unsubscribe or List-Id is present: mailing-list mail. Together
+   * with `marketing`, what makes bulk mail a newsletter (bulkKindOf). */
+  mailingList: boolean;
+  /** The sender is an alert/notification inbox (notifications@github.com,
+   * security-alerts@…). Such mail often carries list headers but is an
+   * alert, not a newsletter — see bulkKindOf. Optional: older callers and
+   * fixtures don't set it. */
+  notificationSender?: boolean;
 }
 
 // Real-world test against a live inbox showed many automated senders (job
@@ -111,6 +119,10 @@ const AUTO_REPLY_SUBJECT =
 // conversation partner an autonomous reply should go to).
 const BOUNCE_SENDER_LOCAL_PART = /^(mailer.?daemon|postmaster)$/i;
 
+// Alert/notification inboxes. Narrower than AUTOMATED_SENDER_LOCAL_PART on
+// purpose: plenty of real newsletters come from noreply@ or updates@.
+const NOTIFICATION_SENDER_LOCAL_PART = /notification|alert/i;
+
 /**
  * True for addresses that are structurally incapable of reading a reply
  * (noreply/donotreply/alert-style inboxes). Used both as part of
@@ -141,9 +153,11 @@ export function detectBulkMailSignals(
     !!(headers.precedence && /\bauto_reply\b/i.test(headers.precedence)) ||
     headers.returnPath?.trim() === '<>';
 
+  const mailingList = !!(headers.listUnsubscribe || headers.listId);
+
   const automated =
     autoReplyHeader ||
-    !!(headers.listUnsubscribe || headers.listId) ||
+    mailingList ||
     !!(
       headers.precedence && /\b(bulk|list|junk)\b/i.test(headers.precedence)
     ) ||
@@ -164,6 +178,10 @@ export function detectBulkMailSignals(
       autoReplyHeader ||
       (!!subject && AUTO_REPLY_SUBJECT.test(subject)) ||
       BOUNCE_SENDER_LOCAL_PART.test(senderAddress?.split('@')[0] ?? ''),
+    mailingList,
+    notificationSender: NOTIFICATION_SENDER_LOCAL_PART.test(
+      senderAddress?.split('@')[0] ?? '',
+    ),
   };
 }
 
@@ -192,4 +210,30 @@ export function isBulkMail(
     (settings.filterShipping && signals.shipping) ||
     (settings.filterCalendar && signals.calendar)
   );
+}
+
+/**
+ * What kind of bulk mail a message is, for smart triage — or null when
+ * isBulkMail() says it isn't bulk under these settings. Mailing-list and
+ * marketing mail is a NEWSLETTER (the kind an account can opt to keep, and
+ * the kind that can be unsubscribed from); everything else automated (OTP
+ * codes, receipts, alerts, noreply senders) is a NOTIFICATION.
+ */
+export function bulkKindOf(
+  signals: BulkMailSignals,
+  settings: MailFilterSettings = DEFAULT_MAIL_FILTER_SETTINGS,
+): 'NEWSLETTER' | 'NOTIFICATION' | null {
+  if (!isBulkMail(signals, settings)) {
+    return null;
+  }
+  // List headers alone don't make a newsletter when the sender is an alert
+  // inbox: GitHub security advisories carry List-Id, and filing them as
+  // newsletters hid them from Ask and offered them to "Clean up
+  // newsletters". Marketing wording still wins.
+  if (signals.marketing) {
+    return 'NEWSLETTER';
+  }
+  return signals.mailingList && !signals.notificationSender
+    ? 'NEWSLETTER'
+    : 'NOTIFICATION';
 }

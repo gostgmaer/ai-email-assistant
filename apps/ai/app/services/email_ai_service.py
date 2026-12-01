@@ -1,3 +1,22 @@
+from app.capabilities.answer.graph import answer_graph
+from app.capabilities.answer.schemas import AnswerRequest, AnswerResponse
+from app.capabilities.commitments.graph import commitments_graph
+from app.capabilities.improvement_suggestions.graph import (
+    improvement_suggestions_graph,
+)
+from app.capabilities.improvement_suggestions.schemas import (
+    ImprovementSuggestionsRequest,
+    ImprovementSuggestionsResponse,
+)
+from app.capabilities.style_profile.graph import style_profile_graph
+from app.capabilities.style_profile.schemas import (
+    StyleProfileRequest,
+    StyleProfileResponse,
+)
+from app.capabilities.commitments.schemas import (
+    CommitmentsRequest,
+    CommitmentsResponse,
+)
 from app.capabilities.reply.graph import reply_graph
 from app.capabilities.reply.schemas import (
     ReplyRequest,
@@ -52,6 +71,64 @@ class EmailAIService:
         return SummarizeResponse(
             summary=result["summary"],
             key_points=result["key_points"],
+            provider=result["provider"],
+            model=result["model"],
+            usage=result["usage"],
+        )
+
+    async def answer(
+        self,
+        request: AnswerRequest,
+    ) -> AnswerResponse:
+
+        result = await answer_graph.ainvoke(request.model_dump())
+
+        return AnswerResponse(
+            answer=result["answer"],
+            citations=result["citations"],
+            found=result["found"],
+            provider=result["provider"],
+            model=result["model"],
+            usage=result["usage"],
+        )
+
+    async def style_profile(
+        self,
+        request: StyleProfileRequest,
+    ) -> StyleProfileResponse:
+
+        result = await style_profile_graph.ainvoke(request.model_dump())
+
+        return StyleProfileResponse(
+            profile=result["profile"],
+            provider=result["provider"],
+            model=result["model"],
+            usage=result["usage"],
+        )
+
+    async def commitments(
+        self,
+        request: CommitmentsRequest,
+    ) -> CommitmentsResponse:
+
+        result = await commitments_graph.ainvoke(request.model_dump())
+
+        return CommitmentsResponse(
+            commitments=result["commitments"],
+            provider=result["provider"],
+            model=result["model"],
+            usage=result["usage"],
+        )
+
+    async def improvement_suggestions(
+        self,
+        request: ImprovementSuggestionsRequest,
+    ) -> ImprovementSuggestionsResponse:
+
+        result = await improvement_suggestions_graph.ainvoke(request.model_dump())
+
+        return ImprovementSuggestionsResponse(
+            suggestions=result["suggestions"],
             provider=result["provider"],
             model=result["model"],
             usage=result["usage"],

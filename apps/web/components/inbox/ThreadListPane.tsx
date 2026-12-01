@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { clsx } from "clsx";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 
+import { NewsletterCleanup } from "@/components/inbox/NewsletterCleanup";
 import { ThreadListSkeleton } from "@/components/inbox/ThreadListSkeleton";
 import { ThreadRow } from "@/components/inbox/ThreadRow";
 import { Button } from "@/components/ui/Button";
@@ -17,9 +18,9 @@ import {
   SpamIcon,
   TrashIcon,
 } from "@/components/icons";
-import type { MailFolderType } from "@/lib/api/types";
+import type { MailFolderType, ThreadTriage } from "@/lib/api/types";
 import { listEmailAccounts } from "@/lib/services/email-accounts.service";
-import { listThreads } from "@/lib/services/email.service";
+import { getTriageCounts, listThreads } from "@/lib/services/email.service";
 
 const FOLDER_TABS: { type: MailFolderType; label: string; icon: typeof InboxIcon }[] = [
   { type: "INBOX", label: "Inbox", icon: InboxIcon },
@@ -36,6 +37,26 @@ function isFolderType(value: string | null): value is MailFolderType {
   return FOLDER_TYPE_VALUES.includes(value as MailFolderType);
 }
 
+// Smart triage groups within the Inbox (EmailThread.triage).
+const TRIAGE_TABS: { value: ThreadTriage; label: string }[] = [
+  { value: "NEEDS_REPLY", label: "Needs reply" },
+  { value: "FYI", label: "FYI" },
+  { value: "NOTIFICATION", label: "Notifications" },
+  { value: "NEWSLETTER", label: "Newsletters" },
+];
+
+function isTriage(value: string | null): value is ThreadTriage {
+  return TRIAGE_TABS.some((tab) => tab.value === value);
+}
+
+const TRIAGE_EMPTY: Record<ThreadTriage, string> = {
+  NEEDS_REPLY: "Nothing is waiting for your reply.",
+  FYI: "No FYI mail right now.",
+  NOTIFICATION: "No notifications right now.",
+  NEWSLETTER:
+    "No newsletters. They're dropped at sync unless an account keeps them (Settings → Sync filters).",
+};
+
 export function ThreadListPane() {
   const searchParams = useSearchParams();
   const router = useRouter();
@@ -43,15 +64,31 @@ export function ThreadListPane() {
 
   const q = searchParams.get("q") ?? "";
   const folderTypeParam = searchParams.get("folderType");
-  const folderType = isFolderType(folderTypeParam) ? folderTypeParam : "INBOX";
+  const snoozedParam = searchParams.get("snoozed") === "true";
+  // The Snoozed view lists snoozed threads from every folder, so it carries
+  // no folder of its own (see InboxService.listThreads).
+  const folderType = isFolderType(folderTypeParam)
+    ? folderTypeParam
+    : snoozedParam
+      ? undefined
+      : "INBOX";
   const accountId = searchParams.get("accountId") ?? undefined;
   const priority = searchParams.get("priority") ?? undefined;
-  const snoozed = searchParams.get("snoozed") === "true";
+  const snoozed = snoozedParam;
+  // Triage groups only split the Inbox itself.
+  const inInbox = folderType === "INBOX" && !snoozed;
+  const triageParam = searchParams.get("triage");
+  const triage = inInbox && isTriage(triageParam) ? triageParam : undefined;
   const page = Math.max(1, Number(searchParams.get("page") ?? "1") || 1);
 
   // The active thread, if any — highlighted in the list and used to keep
   // the reading pane's selection visible while switching folders.
   const activeThreadId = pathname.match(/^\/inbox\/([^/]+)/)?.[1];
+  // Carried onto thread links so opening an email keeps the folder, group,
+  // search and page the list is showing. "followUp" belongs to the thread.
+  const listParams = new URLSearchParams(searchParams.toString());
+  listParams.delete("followUp");
+  const listQuery = listParams.toString();
 
   function updateParams(patch: Record<string, string | undefined>) {
     const next = new URLSearchParams(searchParams.toString());
@@ -76,12 +113,16 @@ export function ThreadListPane() {
     isError,
     error,
   } = useQuery({
-    queryKey: ["threads", { folderType, accountId, priority, snoozed, q, page }],
+    queryKey: [
+      "threads",
+      { folderType, accountId, priority, triage, snoozed, q, page },
+    ],
     queryFn: () =>
       listThreads({
         folderType,
         accountId,
         priority,
+        triage,
         snoozed,
         q: q || undefined,
         page,
@@ -89,6 +130,21 @@ export function ThreadListPane() {
       }),
     placeholderData: (previous) => previous,
   });
+
+  const { data: triageCounts } = useQuery({
+    queryKey: ["triage-counts", accountId],
+    queryFn: () => getTriageCounts(accountId),
+    enabled: inInbox,
+  });
+  // Newsletters only exist for accounts that keep them; don't show an
+  // always-empty group to everyone else.
+  const showNewsletters =
+    triage === "NEWSLETTER" ||
+    (triageCounts?.NEWSLETTER ?? 0) > 0 ||
+    (accounts ?? []).some((account) => account.keepNewsletters);
+  const triageTabs = TRIAGE_TABS.filter(
+    (tab) => tab.value !== "NEWSLETTER" || showNewsletters,
+  );
 
   return (
     <div className="flex h-full w-full flex-col border-r border-zinc-200 bg-white lg:w-95 lg:shrink-0">
@@ -105,6 +161,7 @@ export function ThreadListPane() {
                   updateParams({
                     folderType: tab.type,
                     snoozed: undefined,
+                    triage: undefined,
                     page: undefined,
                   })
                 }
@@ -123,7 +180,11 @@ export function ThreadListPane() {
           <button
             type="button"
             onClick={() =>
-              updateParams({ snoozed: snoozed ? undefined : "true", page: undefined })
+              updateParams({
+                snoozed: snoozed ? undefined : "true",
+                folderType: undefined,
+                page: undefined,
+              })
             }
             className={clsx(
               "flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors",
@@ -136,6 +197,49 @@ export function ThreadListPane() {
             Snoozed
           </button>
         </div>
+
+        {inInbox && (
+          <div
+            className="flex gap-1 overflow-x-auto"
+            role="group"
+            aria-label="Inbox groups"
+          >
+            {[{ value: undefined, label: "All" }, ...triageTabs].map((tab) => {
+              const active = triage === tab.value;
+              const count = triageCounts?.[tab.value ?? "all"];
+              return (
+                <button
+                  key={tab.label}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() =>
+                    updateParams({ triage: tab.value, page: undefined })
+                  }
+                  className={clsx(
+                    "flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs whitespace-nowrap transition-colors",
+                    active
+                      ? "bg-indigo-50 font-medium text-indigo-700 ring-1 ring-indigo-200 ring-inset"
+                      : "text-zinc-600 hover:bg-zinc-100",
+                  )}
+                >
+                  {tab.label}
+                  {count !== undefined && (
+                    <span
+                      className={clsx(
+                        "tabular-nums",
+                        active ? "text-indigo-500" : "text-zinc-400",
+                      )}
+                    >
+                      {count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {triage === "NEWSLETTER" && <NewsletterCleanup accountId={accountId} />}
 
         <div className="flex gap-2">
           {accounts && accounts.length > 1 && (
@@ -192,8 +296,12 @@ export function ThreadListPane() {
           title="No emails here"
           description={
             q
-              ? `No results for "${q}" in ${folderType.toLowerCase()}.`
-              : `Nothing in ${folderType.toLowerCase()} yet.`
+              ? `No results for "${q}" in ${(folderType ?? "snoozed").toLowerCase()}.`
+              : triage
+                ? TRIAGE_EMPTY[triage]
+                : folderType
+                ? `Nothing in ${folderType.toLowerCase()} yet.`
+                : "Nothing is snoozed right now."
           }
         />
       )}
@@ -206,6 +314,7 @@ export function ThreadListPane() {
                 key={thread.id}
                 thread={thread}
                 active={thread.id === activeThreadId}
+                listQuery={listQuery}
                 showAccountBadge={!accountId && (accounts?.length ?? 0) > 1}
               />
             ))}

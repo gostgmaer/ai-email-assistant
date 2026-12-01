@@ -3,18 +3,22 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import dynamic from "next/dynamic";
 import Link from "next/link";
-import { useParams, useRouter } from "next/navigation";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 
 import { ChevronLeftIcon, ClockIcon, SparklesIcon } from "@/components/icons";
+import { MeetingCard } from "@/components/inbox/MeetingCard";
 import { MessageAttachments } from "@/components/inbox/MessageAttachments";
 import { PendingDraftCard } from "@/components/inbox/PendingDraftCard";
 import { ReplyBox } from "@/components/inbox/ReplyBox";
+import { UnsubscribeBar } from "@/components/inbox/UnsubscribeBar";
 import { Avatar } from "@/components/ui/Avatar";
 import { Button } from "@/components/ui/Button";
 import { ErrorState } from "@/components/ui/EmptyState";
 import { FullPageSpinner, Spinner } from "@/components/ui/Spinner";
-import { summarize, toAiThreadMessage } from "@/lib/services/ai.service";
+import { ApiError } from "@/lib/api/client";
+import type { EmailThreadDetail } from "@/lib/api/types";
+import { summarizeThread } from "@/lib/services/ai.service";
 import { listAccountMembers } from "@/lib/services/email-accounts.service";
 import {
   addThreadNote,
@@ -47,12 +51,23 @@ const MessageBody = dynamic(
 export default function ThreadPage() {
   const { threadId } = useParams<{ threadId: string }>();
   const router = useRouter();
+  const searchParams = useSearchParams();
+  // Set by the Waiting view's "Draft follow-up" link.
+  const autoDraftFollowUp = searchParams.get("followUp") === "1";
+  // Back to the list with the folder/group/search it was showing.
+  const listParams = new URLSearchParams(searchParams.toString());
+  listParams.delete("followUp");
+  const inboxHref = listParams.size ? `/inbox?${listParams.toString()}` : "/inbox";
   const queryClient = useQueryClient();
-  const [summary, setSummary] = useState<string | null>(null);
   const [summaryLoading, setSummaryLoading] = useState(false);
   const [summaryError, setSummaryError] = useState<string | null>(null);
   const [showNotes, setShowNotes] = useState(false);
   const [noteText, setNoteText] = useState("");
+  // "Propose times" text on its way to the reply box.
+  const [replyInsert, setReplyInsert] = useState<{
+    text: string;
+    key: number;
+  } | null>(null);
 
   const {
     data: thread,
@@ -105,7 +120,7 @@ export default function ThreadPage() {
     mutationFn: (until: string) => snoozeThread(threadId, until),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["threads"] });
-      router.push("/inbox");
+      router.push(inboxHref);
     },
   });
 
@@ -133,11 +148,18 @@ export default function ThreadPage() {
     setSummaryLoading(true);
     setSummaryError(null);
     try {
-      const result = await summarize(
-        thread.subject ?? "",
-        thread.messages.map(toAiThreadMessage),
+      const result = await summarizeThread(thread.id);
+      queryClient.setQueryData<EmailThreadDetail>(
+        ["thread", threadId],
+        (current) =>
+          current && {
+            ...current,
+            summary: result.summary,
+            summaryKeyPoints: result.keyPoints,
+          },
       );
-      setSummary(result.summary);
+      // The inbox list shows the saved summary too.
+      void queryClient.invalidateQueries({ queryKey: ["threads"] });
     } catch (err) {
       setSummaryError(err instanceof Error ? err.message : "Failed to summarize");
     } finally {
@@ -148,9 +170,22 @@ export default function ThreadPage() {
   if (isLoading) return <FullPageSpinner />;
 
   if (isError || !thread) {
+    const notFound = error instanceof ApiError && error.status === 404;
     return (
       <ErrorState
-        message={error instanceof Error ? error.message : "Thread not found"}
+        title={notFound ? "This conversation isn't available" : undefined}
+        message={
+          notFound
+            ? "It may have been deleted, or you no longer have access to its mailbox."
+            : error instanceof Error
+              ? error.message
+              : "Couldn't load this conversation."
+        }
+        action={
+          <Link href={inboxHref} className="text-sm font-medium text-indigo-600 hover:underline">
+            Back to inbox
+          </Link>
+        }
       />
     );
   }
@@ -161,16 +196,19 @@ export default function ThreadPage() {
   );
 
   return (
-    <div className="flex min-h-0 w-full flex-1 flex-col overflow-hidden bg-zinc-50">
-      <div className="flex shrink-0 items-center gap-3 border-b border-zinc-200 bg-white px-4 py-3">
+    // Below sm the whole thread scrolls as one column (header stays pinned):
+    // pinning the meeting card and reply box left almost no room for the
+    // messages on a phone. From sm up only the message list scrolls.
+    <div className="flex min-h-0 w-full flex-1 flex-col overflow-y-auto bg-zinc-50 sm:overflow-hidden">
+      <div className="sticky top-0 z-10 flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-zinc-200 bg-white px-4 py-3 sm:static">
         <Link
-          href="/inbox"
+          href={inboxHref}
           aria-label="Back to inbox"
           className="-ml-1 rounded-full p-1.5 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-700 lg:hidden"
         >
           <ChevronLeftIcon className="h-5 w-5" />
         </Link>
-        <h1 className="min-w-0 flex-1 truncate text-base font-semibold text-zinc-900">
+        <h1 className="min-w-0 flex-1 basis-40 truncate text-base font-semibold text-zinc-900">
           {thread.subject || "(no subject)"}
         </h1>
         <span
@@ -247,22 +285,47 @@ export default function ThreadPage() {
           loading={summaryLoading}
         >
           <SparklesIcon className="h-4 w-4" />
-          Summarize
+          {thread.summary ? "Refresh summary" : "Summarize"}
         </Button>
       </div>
+
+      {(thread.triage === "NEWSLETTER" ||
+        thread.messages.some((message) => message.listUnsubscribe)) && (
+        <UnsubscribeBar threadId={thread.id} accountId={thread.account.id} />
+      )}
+
+      {thread.tasks[0] && (
+        <MeetingCard
+          task={thread.tasks[0]}
+          threadId={thread.id}
+          onProposal={(text) =>
+            setReplyInsert((current) => ({
+              text,
+              key: (current?.key ?? 0) + 1,
+            }))
+          }
+        />
+      )}
 
       {summaryError && (
         <p className="shrink-0 border-b border-red-100 bg-red-50 px-4 py-2 text-xs text-red-700">
           {summaryError}
         </p>
       )}
-      {summary && (
-        <div className="shrink-0 border-b border-indigo-100 bg-indigo-50 px-4 py-3 text-sm text-indigo-900">
+      {thread.summary && (
+        <div className="max-h-48 shrink-0 overflow-y-auto border-b border-indigo-100 bg-indigo-50 px-4 py-3 text-sm text-indigo-900">
           <p className="mb-1 flex items-center gap-1.5 text-xs font-semibold tracking-wide text-indigo-500 uppercase">
             <SparklesIcon className="h-3.5 w-3.5" />
             AI Summary
           </p>
-          {summary}
+          {thread.summary}
+          {thread.summaryKeyPoints.length > 0 && (
+            <ul className="mt-1.5 list-disc space-y-0.5 pl-5 text-indigo-800">
+              {thread.summaryKeyPoints.map((point) => (
+                <li key={point}>{point}</li>
+              ))}
+            </ul>
+          )}
         </div>
       )}
 
@@ -320,7 +383,7 @@ export default function ThreadPage() {
         </div>
       )}
 
-      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
+      <div className="flex-1 space-y-3 p-4 sm:min-h-0 sm:overflow-y-auto">
         {thread.messages.map((message) => {
           const senderLabel = participantListLabel(message.from);
           return (
@@ -414,9 +477,13 @@ export default function ThreadPage() {
       {lastMessage && (
         <ReplyBox
           threadId={thread.id}
+          accountId={thread.account.id}
           subject={thread.subject ?? ""}
           messages={thread.messages}
           lastMessage={lastMessage}
+          waitingForReply={thread.lastMessageFromSelf}
+          autoDraftFollowUp={autoDraftFollowUp}
+          insert={replyInsert}
         />
       )}
     </div>

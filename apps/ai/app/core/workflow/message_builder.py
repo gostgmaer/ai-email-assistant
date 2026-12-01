@@ -31,6 +31,10 @@ def _defuse(text: str) -> str:
     return _TAG_PATTERN.sub(lambda m: "‹" + m.group(0)[1:], text)
 
 
+# For capabilities that build their own <email> blocks.
+defuse = _defuse
+
+
 def _attr(value: str) -> str:
     return _defuse(value).replace('"', "'").replace("\n", " ")
 
@@ -81,6 +85,35 @@ class MessageBuilder:
 
         return messages
 
+    @staticmethod
+    def ask_sources(
+        *,
+        system_prompt: str,
+        question: str,
+        today: str,
+        sources: list[dict],
+    ) -> list[BaseMessage]:
+        """Messages for "Ask your inbox": each search hit as its own numbered
+        <email> block (untrusted, defused like email_thread's), then the
+        user's question. The question is the user's own words, but it still
+        goes in a human message, never the system one."""
+        system = system_prompt + UNTRUSTED_CONTENT_RULES
+        system += f"\n\n## Task details\n\nToday's date: {today}"
+
+        messages: list[BaseMessage] = [SystemMessage(content=system)]
+
+        for source in sources:
+            messages.append(HumanMessage(content=(
+                f'<email index="{source["n"]}" from="{_attr(source["sender"])}" '
+                f'subject="{_attr(source["subject"])}" date="{_attr(source["date"])}">\n'
+                f"{_defuse(source['content'])}\n"
+                "</email>"
+            )))
+
+        messages.append(HumanMessage(content=f"Question: {_defuse(question)}"))
+
+        return messages
+
     # Aliases used by per-capability nodes.py files.
     reply = email_thread
     summarize = email_thread
@@ -115,16 +148,16 @@ Busy intervals:
         *,
         system_prompt: str,
         draft: str,
-        tone: str,
-        language: str,
+        tone: str | None,
+        language: str | None,
         instruction: str | None = None,
     ) -> list[BaseMessage]:
         return [
             SystemMessage(content=system_prompt),
             HumanMessage(content=f"""
-Tone: {tone}
+Tone: {tone or "Not specified — keep the original's tone"}
 
-Language: {language}
+Language: {language or "Not specified — keep the original's language"}
 
 Instruction:
 {instruction or "None"}

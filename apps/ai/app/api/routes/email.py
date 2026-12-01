@@ -1,8 +1,21 @@
 from fastapi import APIRouter
 
+from app.capabilities.answer.schemas import AnswerRequest, AnswerResponse
 from app.capabilities.classify.schemas import ClassifyRequest, ClassifyResponse
+from app.capabilities.improvement_suggestions.schemas import (
+    ImprovementSuggestionsRequest,
+    ImprovementSuggestionsResponse,
+)
+from app.capabilities.commitments.schemas import (
+    CommitmentsRequest,
+    CommitmentsResponse,
+)
 from app.capabilities.extract.schemas import ExtractRequest, ExtractResponse
 from app.capabilities.rewrite.schemas import RewriteRequest, RewriteResponse
+from app.capabilities.style_profile.schemas import (
+    StyleProfileRequest,
+    StyleProfileResponse,
+)
 from app.capabilities.summarize.schemas import SummarizeRequest, SummarizeResponse
 from app.capabilities.reply.schemas import ReplyRequest, ReplyResponse
 from app.capabilities.contact_memory.schemas import (
@@ -100,3 +113,56 @@ async def validate_reply(
     off-topic/unsupported by anything in it."""
 
     return await email_ai_service.validate_reply(request)
+
+
+@router.post(
+    "/answer",
+    response_model=AnswerResponse,
+)
+async def answer_question(
+    request: AnswerRequest,
+) -> AnswerResponse:
+    """"Ask your inbox": answers a question from the numbered emails apps/api
+    found for it, citing them as [n]."""
+
+    return await email_ai_service.answer(request)
+
+
+@router.post(
+    "/commitments",
+    response_model=CommitmentsResponse,
+)
+async def find_commitments(
+    request: CommitmentsRequest,
+) -> CommitmentsResponse:
+    """Promises the sender makes in one outgoing message ("I'll send the deck
+    by Friday"), with due dates resolved against when it was sent."""
+
+    return await email_ai_service.commitments(request)
+
+
+@router.post(
+    "/style-profile",
+    response_model=StyleProfileResponse,
+)
+async def build_style_profile(
+    request: StyleProfileRequest,
+) -> StyleProfileResponse:
+    """How the user writes (greeting, sign-off, length, formality, common
+    phrases), learned from their own sent mail, with names and numbers
+    removed."""
+
+    return await email_ai_service.style_profile(request)
+
+
+@router.post(
+    "/improvement-suggestions",
+    response_model=ImprovementSuggestionsResponse,
+)
+async def improvement_suggestions(
+    request: ImprovementSuggestionsRequest,
+) -> ImprovementSuggestionsResponse:
+    """Proposed changes from patterns in rejected AI drafts. Suggestions
+    only: apps/api applies one when a human approves it."""
+
+    return await email_ai_service.improvement_suggestions(request)

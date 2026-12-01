@@ -6,6 +6,7 @@ import {
   HttpCode,
   HttpStatus,
   Param,
+  ParseUUIDPipe,
   Patch,
   Post,
   Query,
@@ -26,16 +27,22 @@ import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { JwtPayload } from '../../auth/interfaces/jwt-payload.interface';
 import {
   AssignThreadDto,
+  CleanupNewslettersDto,
   ComposeEmailDto,
   CreateDraftDto,
   CreateNoteDto,
+  DeleteDraftQueryDto,
+  ListFollowUpsDto,
   ListThreadsDto,
   ReplyEmailDto,
   SaveDraftDto,
+  SetFollowUpReminderDto,
+  SetWaitingDto,
   SnoozeThreadDto,
 } from '../dto';
 import { ComposeService } from '../services/compose.service';
 import { InboxService } from '../services/inbox.service';
+import { UnsubscribeService } from '../services/unsubscribe.service';
 
 @ApiTags('email')
 @ApiBearerAuth('access-token')
@@ -45,6 +52,7 @@ export class EmailController {
   constructor(
     private readonly inboxService: InboxService,
     private readonly composeService: ComposeService,
+    private readonly unsubscribeService: UnsubscribeService,
   ) {}
 
   @Get('threads')
@@ -57,6 +65,72 @@ export class EmailController {
     @Query() query: ListThreadsDto,
   ) {
     return this.inboxService.listThreads(user.sub, query);
+  }
+
+  // Declared before threads/:id so the literal paths aren't parsed as ids.
+  @Get('threads/triage-counts')
+  @ApiOperation({ summary: 'Smart triage: inbox thread counts per group' })
+  async getTriageCounts(
+    @CurrentUser() user: JwtPayload,
+    @Query('accountId', new ParseUUIDPipe({ optional: true }))
+    accountId?: string,
+  ) {
+    return this.inboxService.getTriageCounts(user.sub, accountId);
+  }
+
+  @Get('threads/cleanup-newsletters')
+  @ApiOperation({
+    summary: 'How many newsletter threads Clean up would archive',
+  })
+  async previewNewsletterCleanup(
+    @CurrentUser() user: JwtPayload,
+    @Query() query: CleanupNewslettersDto,
+  ) {
+    return this.inboxService.previewNewsletterCleanup(
+      user.sub,
+      query.olderThanDays,
+      query.accountId,
+    );
+  }
+
+  @Post('threads/cleanup-newsletters')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'Archive inbox newsletter threads older than N days (at the provider too)',
+  })
+  async cleanupNewsletters(
+    @CurrentUser() user: JwtPayload,
+    @Body() dto: CleanupNewslettersDto,
+  ) {
+    return this.inboxService.cleanupNewsletters(
+      user.sub,
+      dto.olderThanDays,
+      dto.accountId,
+    );
+  }
+
+  @Get('threads/:id/unsubscribe')
+  @ApiOperation({
+    summary: "How this thread's newsletter can be unsubscribed from",
+  })
+  async getUnsubscribeOptions(
+    @CurrentUser() user: JwtPayload,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.unsubscribeService.getOptions(user.sub, id);
+  }
+
+  @Post('threads/:id/unsubscribe')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOperation({
+    summary: "One-click unsubscribe (RFC 8058) from this thread's newsletter",
+  })
+  async unsubscribe(
+    @CurrentUser() user: JwtPayload,
+    @Param('id', ParseUUIDPipe) id: string,
+  ): Promise<void> {
+    await this.unsubscribeService.unsubscribeOneClick(user.sub, id);
   }
 
   @Get('accounts/:accountId/folders')
@@ -75,8 +149,14 @@ export class EmailController {
       'Threads where the user sent the last message and nothing has come back yet',
   })
   @ApiResponse({ status: 200, description: 'Follow-up candidates' })
-  async followUps(@CurrentUser() user: JwtPayload) {
-    return this.inboxService.getFollowUpCandidates(user.sub);
+  async followUps(
+    @CurrentUser() user: JwtPayload,
+    @Query() query: ListFollowUpsDto,
+  ) {
+    return this.inboxService.getFollowUpCandidates(
+      user.sub,
+      query.olderThanDays,
+    );
   }
 
   @Get('threads/:id')
@@ -113,6 +193,38 @@ export class EmailController {
     @Param('id') id: string,
   ) {
     await this.inboxService.unsnooze(user.sub, id);
+  }
+
+  @Patch('threads/:id/waiting')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOperation({
+    summary:
+      'Stop (or resume) waiting on a reply — hides the thread from follow-ups until you send another message',
+  })
+  @ApiResponse({ status: 204, description: 'Waiting state updated' })
+  @ApiResponse({ status: 404, description: 'Thread not found' })
+  async setWaiting(
+    @CurrentUser() user: JwtPayload,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: SetWaitingDto,
+  ) {
+    await this.inboxService.setWaiting(user.sub, id, dto.waiting);
+  }
+
+  @Patch('threads/:id/follow-up-reminder')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOperation({
+    summary:
+      'Set or cancel the "remind me if nobody replies" reminder on a thread',
+  })
+  @ApiResponse({ status: 204, description: 'Reminder updated' })
+  @ApiResponse({ status: 404, description: 'Thread not found' })
+  async setFollowUpReminder(
+    @CurrentUser() user: JwtPayload,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: SetFollowUpReminderDto,
+  ) {
+    await this.inboxService.setFollowUpReminder(user.sub, id, dto.days);
   }
 
   @Patch('threads/:id/assign')
@@ -266,7 +378,13 @@ export class EmailController {
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({ summary: 'Delete a draft' })
   @ApiResponse({ status: 204, description: 'Draft deleted' })
-  async deleteDraft(@CurrentUser() user: JwtPayload, @Param('id') id: string) {
-    await this.composeService.deleteDraft(user.sub, id);
+  async deleteDraft(
+    @CurrentUser() user: JwtPayload,
+    @Param('id') id: string,
+    @Query() query: DeleteDraftQueryDto,
+  ) {
+    await this.composeService.deleteDraft(user.sub, id, {
+      discardReason: query.reason,
+    });
   }
 }

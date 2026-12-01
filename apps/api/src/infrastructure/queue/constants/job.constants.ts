@@ -44,8 +44,26 @@ export const AutomationJobs = {
   /** Delayed job at a thread's snoozedUntil: notifies and unsnoozes. */
   SnoozeWake: 'snooze-wake',
   /** Repeatable job (hourly): turns due "remind me if no reply" threads
-   * into FOLLOW_UP tasks. */
+   * into FOLLOW_UP tasks, and reminds about commitments that fell due. */
   FollowUpScan: 'follow-up-scan',
+  /** Repeatable job: sets EmailThread.triage on threads that never got
+   * one (ThreadTriageService.backfill). */
+  TriageScan: 'triage-scan',
+  /** Repeatable job: reads recent sent mail for promises the user made
+   * (CommitmentService.scanPending). */
+  CommitmentScan: 'commitment-scan',
+  /** Repeatable job: reads replies to offered meeting times for the one
+   * that was accepted (MeetingProposalService.scanPicks). */
+  MeetingPickScan: 'meeting-pick-scan',
+  /** Repeatable job (daily): builds writing-style profiles that are
+   * missing or a week old (WritingStyleService.refreshStale). */
+  WritingStyleRefresh: 'writing-style-refresh',
+  /** Repeatable job (weekly): looks for patterns in rejected AI drafts
+   * (ImprovementService.analyzeAll). */
+  ImprovementAnalysis: 'improvement-analysis',
+  /** Repeatable job (nightly): pre-computes the /insights numbers
+   * (InsightsService.refreshAll). */
+  InsightsRefresh: 'insights-refresh',
 } as const;
 
 export const DocumentJobs = {
@@ -57,4 +75,10 @@ export const DocumentJobs = {
    * file to file-upload-service) — the AI service downloads the file
    * itself and does the actual parsing/chunking/embedding work. */
   Process: 'process-document',
+} as const;
+
+export const SearchIndexJobs = {
+  /** Repeatable job: embeds synced and sent mail that isn't indexed yet
+   * for "Ask your inbox", newest first (EmailIndexService.indexPending). */
+  Scan: 'search-index-scan',
 } as const;

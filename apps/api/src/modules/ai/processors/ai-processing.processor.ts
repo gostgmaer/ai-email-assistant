@@ -39,8 +39,7 @@ import {
   DocumentsService,
 } from '../../documents/services/documents.service';
 import { isAutomatedAddress } from '../../email/providers/bulk-mail.util';
-import { NormalizedParticipant } from '../../email/interfaces';
-import { describeAttachments } from '../../email/utils/attachments.util';
+import { ThreadTriageService } from '../../email/services/thread-triage.service';
 import {
   AUTO_REPLY_HEADERS,
   ComposeService,
@@ -68,6 +67,8 @@ import {
   ContactMemoryMatch,
   ContactMemoryService,
 } from '../services/contact-memory.service';
+import { WritingStyleService } from '../services/writing-style.service';
+import { scanOutputForActionClaims } from '../utils/action-claim-scan.util';
 import {
   classifySenderTrust,
   findVerbatimQuote,
@@ -78,7 +79,9 @@ import { scheduleAutoSend } from '../utils/send-schedule.util';
 import { hasSignature, withSignature } from '../utils/signature.util';
 import {
   buildThreadContext,
+  firstParticipant,
   stripQuotedHistory,
+  toEmailMessageDto,
 } from '../utils/thread-context.util';
 import { scanOutputForPolicyViolations } from '../utils/output-policy-scan.util';
 
@@ -136,6 +139,8 @@ export class AiProcessingProcessor
     private readonly approvalChainService: ApprovalChainService,
     private readonly configService: ConfigService,
     private readonly queueService: QueueService,
+    private readonly threadTriageService: ThreadTriageService,
+    private readonly writingStyleService: WritingStyleService,
   ) {
     super();
   }
@@ -239,6 +244,8 @@ export class AiProcessingProcessor
     // for messages that get skipped past this point (see
     // docs/v1.2-plan.md's "Priority Inbox" section, previously discarded).
     await this.persistClassification(messageId, classification, noReplyReason);
+    // needsReply just changed, and it decides Needs reply vs FYI.
+    await this.threadTriageService.refreshQuietly(message.threadId);
 
     if (classification.spam) {
       this.logger.log(`Message ${messageId} classified as spam, skipping.`);
@@ -501,6 +508,12 @@ export class AiProcessingProcessor
       calendarContext,
     );
 
+    // The owner's own writing style — unless an agent persona writes this
+    // reply: a persona defines its own voice.
+    const writingStyle = agentSystemPrompt
+      ? undefined
+      : await this.writingStyleService.forAccountQuietly(account.id);
+
     const reply = await this.aiClientService.generateReply(
       subject,
       thread,
@@ -512,6 +525,7 @@ export class AiProcessingProcessor
         company: account.user.companyName,
         hasSignature: hasSignature(account),
       },
+      writingStyle,
     );
 
     const generationMetadata: GenerationMetadata = {
@@ -520,6 +534,9 @@ export class AiProcessingProcessor
       contactMemoryUsed,
       crmContactUsed,
       calendarAgentUsed,
+      writingStyleUsed: !!writingStyle,
+      senderDomain: sender.address.split('@')[1]?.toLowerCase(),
+      category: classification.category,
       provider: reply.provider,
       model: reply.model,
       usage: reply.usage,
@@ -540,6 +557,7 @@ export class AiProcessingProcessor
       reply.reply,
       account.prohibitedPhrases,
     );
+    const actionClaimScan = scanOutputForActionClaims(reply.reply);
 
     // Workflow Builder (v2.0 §3): the account's WorkflowRule rows decide
     // whether this reply auto-sends. replyDirectives was already resolved
@@ -547,6 +565,9 @@ export class AiProcessingProcessor
     // falls through to the existing default: draft for review.
     let isSafeToAutoSend = false;
     let replyConfidence: number | undefined;
+    // Set whenever validate_reply ran: claims the model made that the
+    // thread and context don't support. Shown on a held draft's card.
+    let unsupportedClaims: string[] | undefined;
     const approvalChainApproverUserIds =
       replyDirectives?.approvalChainApproverUserIds;
     const confidenceThreshold = account.autoSendConfidenceThreshold;
@@ -582,6 +603,10 @@ export class AiProcessingProcessor
       // - outputPiiScan / outputPolicyScan: never auto-send text that
       //   looks like it contains an SSN/account number, or that trips
       //   the account's own prohibited-phrase list (empty by default).
+      // - actionClaimScan: never auto-send a reply saying a task is
+      //   already done or a file is attached — the AI can do neither, and
+      //   validateReply reliably misses these (the request is in the
+      //   thread, so the claim "looks" supported).
       // - validateReply: a second, more expensive LLM call checking the
       //   draft actually addresses the thread, has no grammar issues,
       //   and self-reports enough confidence — only paid for once the
@@ -593,6 +618,7 @@ export class AiProcessingProcessor
         classification.priority.toLowerCase() !== 'urgent';
       const passesPiiRail = !outputPiiScan.detected;
       const passesPolicyRail = !outputPolicyScan.violated;
+      const passesActionClaimRail = !actionClaimScan.detected;
       const groundingBlocker = autoReply
         ? await this.findGroundingBlocker(
             account,
@@ -616,6 +642,7 @@ export class AiProcessingProcessor
         passesUrgentRail &&
         passesPiiRail &&
         passesPolicyRail &&
+        passesActionClaimRail &&
         passesGroundingRail
       ) {
         const { validation } = await this.aiClientService.validateReply(
@@ -635,6 +662,7 @@ export class AiProcessingProcessor
         }
 
         replyConfidence = validation.confidence;
+        unsupportedClaims = validation.unsupportedClaims;
         passesValidationRail =
           validation.addressesThread &&
           validation.unsupportedClaims.length === 0 &&
@@ -674,8 +702,34 @@ export class AiProcessingProcessor
         passesUrgentRail &&
         passesPiiRail &&
         passesPolicyRail &&
+        passesActionClaimRail &&
         passesGroundingRail &&
         passesValidationRail;
+
+      // For team insights: which checks stopped a reply a rule wanted sent.
+      // The validation check only runs once the others pass, so it can only
+      // be named on its own.
+      if (autoReply) {
+        const failed = [
+          !passesUrgentRail && 'URGENT',
+          !passesPiiRail && 'PERSONAL_DATA',
+          !passesPolicyRail && 'PROHIBITED_PHRASE',
+          !passesActionClaimRail && 'ACTION_CLAIM',
+          !passesGroundingRail && 'GROUNDING',
+        ].filter((check): check is string => Boolean(check));
+        generationMetadata.heldBy =
+          failed.length > 0 || passesValidationRail ? failed : ['VALIDATION'];
+      }
+    }
+
+    if (autoSendBlocker) {
+      generationMetadata.heldBy = ['SEND_LIMIT'];
+    }
+
+    if (actionClaimScan.detected) {
+      this.logger.warn(
+        `Generated reply for message ${messageId} says a task is already done or a file is attached — will not auto-send regardless of matching rules.`,
+      );
     }
 
     if (outputPiiScan.detected) {
@@ -836,6 +890,8 @@ export class AiProcessingProcessor
             accountId: account.id,
             agentId: generationMetadata.agentId,
             outcome: 'AUTO_SENT',
+            senderDomain: generationMetadata.senderDomain,
+            category: generationMetadata.category,
           },
         })
         .catch(() => undefined);
@@ -863,6 +919,30 @@ export class AiProcessingProcessor
           );
         });
     } else {
+      // A held draft still gets the invented-facts check (if the auto-send
+      // path didn't already run it): a reviewer skimming a fluent draft is
+      // exactly who misses a made-up date or status. Best-effort — the
+      // draft is saved either way.
+      if (unsupportedClaims === undefined) {
+        unsupportedClaims = await this.aiClientService
+          .validateReply(subject, thread, reply.reply)
+          .then(({ validation }) => validation.unsupportedClaims)
+          .catch((error: unknown) => {
+            this.logger.warn(
+              `Draft check failed for message ${messageId}: ${describeError(error)}`,
+            );
+            return undefined;
+          });
+      }
+      // The deterministic claims go first: they're the ones the LLM check
+      // above tends to miss.
+      if (actionClaimScan.detected) {
+        unsupportedClaims = [
+          ...actionClaimScan.claims,
+          ...(unsupportedClaims ?? []),
+        ];
+      }
+
       const draft = await this.composeService.saveDraftReply(
         account.userId,
         messageId,
@@ -871,7 +951,9 @@ export class AiProcessingProcessor
           bodyText: signed.text,
           bodyHtml: signed.html,
         },
-        generationMetadata,
+        unsupportedClaims?.length
+          ? { ...generationMetadata, unsupportedClaims }
+          : generationMetadata,
         { replyAll: autoReplyAction?.replyAll === true },
       );
 
@@ -1523,31 +1605,6 @@ function isUniqueViolation(error: unknown): boolean {
 
 function describeError(error: unknown): string {
   return error instanceof Error ? error.message : JSON.stringify(error);
-}
-
-function firstParticipant(from: unknown): NormalizedParticipant | undefined {
-  const list = from as NormalizedParticipant[] | undefined;
-  return Array.isArray(list) ? list[0] : undefined;
-}
-
-function toEmailMessageDto(message: {
-  from: unknown;
-  bodyText: string | null;
-  attachments?: { filename: string; mimeType: string; size: number }[];
-}): EmailMessageDto {
-  const from = firstParticipant(message.from);
-  // The AI sees attachment names, types and sizes — never their content.
-  // First, so quote stripping (which cuts from "On ... wrote:" down) can't
-  // drop it.
-  const attachments = message.attachments?.length
-    ? `[Attachments: ${describeAttachments(message.attachments)}]\n\n`
-    : '';
-
-  return {
-    name: from?.name ?? from?.address ?? 'Unknown',
-    email: from?.address ?? 'unknown@example.com',
-    content: attachments + (message.bodyText ?? ''),
-  };
 }
 
 function buildContextInstruction(

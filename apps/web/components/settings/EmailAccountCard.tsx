@@ -16,6 +16,7 @@ import { ContactsPanel } from "./ContactsPanel";
 import { IntegrationsPanel } from "./IntegrationsPanel";
 import { MembersPanel } from "./MembersPanel";
 import { WorkflowRulesPanel } from "./WorkflowRulesPanel";
+import { WritingStylePanel } from "./WritingStylePanel";
 
 const STATUS_STYLE: Record<EmailAccount["syncStatus"], string> = {
   IDLE: "bg-emerald-50 text-emerald-700",
@@ -68,7 +69,9 @@ export function EmailAccountCard({
   onToggleSync: () => void;
   onSyncNow: () => void;
   onDisconnect: () => void;
-  onUpdateFilters: (filters: Partial<Record<SyncFilterKey, boolean>>) => void;
+  onUpdateFilters: (
+    filters: Partial<Record<SyncFilterKey | "keepNewsletters", boolean>>,
+  ) => void;
   onUpdateAutoScheduleMeetings: (enabled: boolean) => void;
   onUpdateProhibitedPhrases: (phrases: string[]) => void;
   busy: boolean;
@@ -79,6 +82,7 @@ export function EmailAccountCard({
   const [showMembers, setShowMembers] = useState(false);
   const [showAgents, setShowAgents] = useState(false);
   const [showContacts, setShowContacts] = useState(false);
+  const [showStyle, setShowStyle] = useState(false);
   const [showIntegrations, setShowIntegrations] = useState(
     () => autoExpandIntegrations ?? false,
   );
@@ -100,8 +104,8 @@ export function EmailAccountCard({
 
   return (
     <div className="rounded-lg border border-zinc-200 bg-white p-4">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="min-w-0">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0 flex-1 basis-64">
           <div className="flex items-center gap-2">
             <p className="truncate text-sm font-medium text-zinc-900">
               {account.email}
@@ -158,7 +162,7 @@ export function EmailAccountCard({
           )}
         </div>
 
-        <div className="flex shrink-0 flex-wrap gap-2">
+        <div className="flex flex-wrap gap-2">
           <Button variant="secondary" size="sm" onClick={onSyncNow} disabled={busy}>
             Sync now
           </Button>
@@ -175,6 +179,13 @@ export function EmailAccountCard({
             onClick={() => setShowContacts((v) => !v)}
           >
             Contacts
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => setShowStyle((v) => !v)}
+          >
+            Writing style
           </Button>
           {isOwner && (
             <>
@@ -303,6 +314,26 @@ export function EmailAccountCard({
               );
             })}
           </div>
+          <label className="mt-3 flex items-start gap-2 text-xs text-zinc-600">
+            <input
+              type="checkbox"
+              checked={account.keepNewsletters}
+              disabled={busy}
+              onChange={() =>
+                onUpdateFilters({ keepNewsletters: !account.keepNewsletters })
+              }
+              className="mt-0.5"
+            />
+            <span>
+              <span className="font-medium text-zinc-800">
+                Keep newsletters
+              </span>{" "}
+              — instead of dropping mailing-list and marketing mail, put it
+              under Inbox → Newsletters, where you can unsubscribe or clean
+              it up. The AI never replies to it. Applies to mail that arrives
+              from now on.
+            </span>
+          </label>
         </div>
       )}
 
@@ -345,6 +376,10 @@ export function EmailAccountCard({
       )}
 
       {showContacts && <ContactsPanel accountId={account.id} />}
+
+      {showStyle && (
+        <WritingStylePanel accountId={account.id} isOwner={isOwner} />
+      )}
     </div>
   );
 }

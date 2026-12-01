@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 
 import { PrismaService } from '../../../database';
+import type { AiDraftDiscardReason } from '../../../generated/prisma/client';
 import type { InputJsonValue } from '../../../generated/prisma/internal/prismaNamespace';
 import { EmailAccountService } from '../../email-account';
 import {
@@ -29,11 +30,17 @@ import { InboxService } from './inbox.service';
 
 /** Provenance of an AI-generated reply — set only by the autonomous
  * pipeline, never by manual compose/send. */
+// From here on a sent draft counts as rewritten, not touched up.
+export const HEAVY_EDIT_DISTANCE = 0.3;
+const OUTCOME_TEXT_LENGTH = 4000;
+
 export interface GenerationMetadata {
   ragUsed: boolean;
   contactMemoryUsed: boolean;
   crmContactUsed: boolean;
   calendarAgentUsed: boolean;
+  // Optional: drafts made before writing styles existed don't have it.
+  writingStyleUsed?: boolean;
   provider: string;
   model: string;
   usage: { inputTokens: number; outputTokens: number; totalTokens: number };
@@ -49,6 +56,15 @@ export interface GenerationMetadata {
   /** The agent persona that wrote it, if a rule used one — for the
    * per-agent quality metrics. */
   agentId?: string;
+  /** Held drafts only: statements the validation check found unsupported
+   * by the thread or context (possible invented facts), shown to the
+   * reviewer. */
+  unsupportedClaims?: string[];
+  /** What it answered and which safety checks held it back from
+   * auto-sending, copied to AiDraftOutcome. */
+  senderDomain?: string;
+  category?: string;
+  heldBy?: string[];
 }
 
 /** Headers set on every autonomous (unreviewed) reply — RFC 3834 asks
@@ -398,6 +414,7 @@ export class ComposeService {
       generationMetadata: unknown;
     },
     outcome: 'SENT' | 'DISCARDED' | 'AUTO_SENT',
+    discardReason?: AiDraftDiscardReason,
   ): Promise<void> {
     const metadata = draft.generationMetadata as GenerationMetadata | null;
     if (metadata?.draftText === undefined) {
@@ -408,6 +425,10 @@ export class ComposeService {
     const editDistance = sentByHuman
       ? normalizedEditDistance(metadata.draftText, draft.bodyText ?? '')
       : undefined;
+    // Only what the weekly analysis learns from keeps its text.
+    const heavilyEdited =
+      editDistance !== undefined && editDistance >= HEAVY_EDIT_DISTANCE;
+    const keepText = outcome === 'DISCARDED' || heavilyEdited;
 
     await this.prisma.aiDraftOutcome
       .create({
@@ -419,6 +440,16 @@ export class ComposeService {
           editDistance,
           timeToSendMs: sentByHuman
             ? Date.now() - draft.createdAt.getTime()
+            : undefined,
+          discardReason,
+          senderDomain: metadata.senderDomain,
+          category: metadata.category,
+          heldBy: metadata.heldBy,
+          draftText: keepText
+            ? metadata.draftText.slice(0, OUTCOME_TEXT_LENGTH)
+            : undefined,
+          sentText: heavilyEdited
+            ? (draft.bodyText ?? '').slice(0, OUTCOME_TEXT_LENGTH)
             : undefined,
         },
       })
@@ -486,7 +517,10 @@ export class ComposeService {
   async deleteDraft(
     userId: string,
     draftMessageId: string,
-    options: { recordOutcome?: boolean } = {},
+    options: {
+      recordOutcome?: boolean;
+      discardReason?: AiDraftDiscardReason;
+    } = {},
   ): Promise<void> {
     const draft = await this.getOwnedDraft(userId, draftMessageId);
     await this.cancelScheduleOrThrow(draft);
@@ -504,6 +538,7 @@ export class ComposeService {
         draft.thread.folder.account.id,
         draft,
         'DISCARDED',
+        options.discardReason,
       );
     }
   }
@@ -667,6 +702,8 @@ export class ComposeService {
         isRead: true,
         generationMetadata: generationMetadata as unknown as InputJsonValue,
         aiEdited,
+        // Read for promises the user made (CommitmentService).
+        commitmentScanPending: true,
       },
     });
   }

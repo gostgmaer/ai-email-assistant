@@ -1,29 +1,29 @@
-import { apiFetch, apiUrl } from "../api/client";
-import { getAccessToken } from "../auth/token-storage";
+import { apiFetch } from "../api/client";
+import { connectLink } from "../connect";
 import type {
   AccountMember,
   AutomationLogEntry,
   AutomationMetrics,
   EmailAccount,
+  ImprovementSuggestion,
+  InsightsView,
+  WritingStyle,
+  WritingStyleView,
 } from "../api/types";
 
 export async function listEmailAccounts(): Promise<EmailAccount[]> {
   return apiFetch<EmailAccount[]>("/email-accounts");
 }
 
-/**
- * Gmail/Outlook connect is a full-page redirect (to Google/Microsoft), so it
- * can't carry an Authorization header — the access token rides along as a
- * query param instead (the API's JwtStrategy accepts both).
- */
+/** Gmail/Outlook connect is a full-page redirect to Google/Microsoft,
+ * started through /connect so a short-lived ticket — not the access
+ * token — goes in the URL. */
 export function connectGoogleUrl(): string {
-  const token = getAccessToken();
-  return `${apiUrl("/email-accounts/connect/google")}?token=${encodeURIComponent(token ?? "")}`;
+  return connectLink("/email-accounts/connect/google");
 }
 
 export function connectMicrosoftUrl(): string {
-  const token = getAccessToken();
-  return `${apiUrl("/email-accounts/connect/microsoft")}?token=${encodeURIComponent(token ?? "")}`;
+  return connectLink("/email-accounts/connect/microsoft");
 }
 
 export interface ConnectImapInput {
@@ -61,6 +61,7 @@ export async function updateEmailAccount(
     filterBilling?: boolean;
     filterShipping?: boolean;
     filterCalendar?: boolean;
+    keepNewsletters?: boolean;
     prohibitedPhrases?: string[];
     autoSendEnabled?: boolean;
     autoSendHourlyCap?: number;
@@ -104,6 +105,46 @@ export async function getAutomationMetrics(
   );
 }
 
+export async function listSuggestions(
+  accountId: string,
+): Promise<ImprovementSuggestion[]> {
+  return apiFetch(`/email-accounts/${accountId}/suggestions`);
+}
+
+export async function analyzeSuggestions(
+  accountId: string,
+): Promise<{ created: number }> {
+  return apiFetch(`/email-accounts/${accountId}/suggestions/analyze`, {
+    method: "POST",
+  });
+}
+
+export async function decideSuggestion(
+  accountId: string,
+  id: string,
+  decision: "approve" | "reject",
+): Promise<ImprovementSuggestion> {
+  return apiFetch(`/email-accounts/${accountId}/suggestions/${id}/${decision}`, {
+    method: "POST",
+  });
+}
+
+export async function getInsights(
+  accountId: string,
+): Promise<InsightsView> {
+  const { insights } = await apiFetch<{ insights: InsightsView | null }>(
+    `/insights?accountId=${encodeURIComponent(accountId)}`,
+  );
+  return insights ?? { computedAt: null, data: null };
+}
+
+export async function refreshInsights(accountId: string): Promise<InsightsView> {
+  return apiFetch(
+    `/insights/refresh?accountId=${encodeURIComponent(accountId)}`,
+    { method: "POST" },
+  );
+}
+
 export async function disconnectEmailAccount(id: string): Promise<void> {
   await apiFetch(`/email-accounts/${id}`, { method: "DELETE" });
 }
@@ -135,4 +176,36 @@ export async function removeAccountMember(
   await apiFetch(`/email-accounts/${accountId}/members/${userId}`, {
     method: "DELETE",
   });
+}
+
+/** The account's writing style, or null until it has been built. */
+export async function getWritingStyle(
+  accountId: string,
+): Promise<WritingStyleView | null> {
+  const { style } = await apiFetch<{ style: WritingStyleView | null }>(
+    `/email-accounts/${accountId}/writing-style`,
+  );
+  return style;
+}
+
+/** Edit the profile (the weekly rebuild then leaves it alone) or turn it
+ * on or off. Owner only. */
+export async function updateWritingStyle(
+  accountId: string,
+  changes: { enabled?: boolean; profile?: Partial<WritingStyle> },
+): Promise<WritingStyleView> {
+  return apiFetch<WritingStyleView>(
+    `/email-accounts/${accountId}/writing-style`,
+    { method: "PATCH", body: changes },
+  );
+}
+
+/** Learn the profile again from the latest sent mail, replacing edits. */
+export async function rebuildWritingStyle(
+  accountId: string,
+): Promise<WritingStyleView> {
+  return apiFetch<WritingStyleView>(
+    `/email-accounts/${accountId}/writing-style/rebuild`,
+    { method: "POST" },
+  );
 }
